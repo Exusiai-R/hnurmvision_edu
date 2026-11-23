@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(tf2_msgs REQUIRED)             # 真值：/tf（相机光学系）
 
 if(NOT hnurm_interfaces_DIR AND EXISTS
    "${CMAKE_SOURCE_DIR}/simulation/install_interfaces/hnurm_interfaces/share/hnurm_interfaces/cmake/hnurm_interfacesConfig.cmake")
@@ -19,7 +20,7 @@ find_package(yaml-cpp REQUIRED)
 add_library(training_io io/config.cpp)
 target_include_directories(training_io PUBLIC include io ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(training_io Eigen3::Eigen yaml-cpp ${OpenCV_LIBS})
-ament_target_dependencies(training_io rclcpp sensor_msgs hnurm_interfaces)
+ament_target_dependencies(training_io rclcpp sensor_msgs tf2_msgs hnurm_interfaces)
 target_compile_options(training_io PRIVATE -Wall -Wextra -Wpedantic)
 add_library(training_lessons lessons/lesson02_io.cpp
  lessons/lesson03_detection.cpp lessons/lesson04_tracking.cpp

@@ -18,6 +18,9 @@ namespace training::io
 
     Config config;
     void open();
+    // 暴露内部节点，供额外的话题订阅（如 /simulator/marker 真值）复用。
+    // 这些订阅由 read() 里的 spin_once 顺带驱动，不需要另开线程。
+    rclcpp::Node::SharedPtr node() const { return node_; }
     std::optional<SensorData> read();
     void write(const Command &command);
     void close();

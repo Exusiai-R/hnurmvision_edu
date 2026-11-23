@@ -3,7 +3,7 @@
 
 #include "ballistics.hpp"   // g_ballistics_drag / g_gimbal_yaw
 #include "debug_flags.hpp"
-#include "talos_truth.hpp"
+#include "sim_truth.hpp"
 
 #include <opencv2/calib3d.hpp>   // cv::projectPoints（画蓝准星要用）
 #include <opencv2/highgui.hpp>
@@ -88,7 +88,7 @@ namespace
                 cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
   }
 
-  // 云台系 → 世界系（模式见 training::g_g2w_mode，k 键切换）
+  // 云台系 -> 世界系（模式见 training::g_g2w_mode，k 键切换）
   Eigen::Matrix3d r_gimbal_to_world(const Eigen::Quaterniond &imu_q)
   {
     const Eigen::Matrix3d R = imu_q.toRotationMatrix();
@@ -113,7 +113,7 @@ namespace
     }
   }
 
-  // 世界系点 → 像素。用于把弹道解算出的击打点画到画面上。
+  // 世界系点 -> 像素。用于把弹道解算出的击打点画到画面上。
   bool world_to_pixel(const Eigen::Vector3d &p_world,
                       const Eigen::Quaterniond &imu_q,
                       const training::CameraCalibration &cal,
@@ -122,9 +122,9 @@ namespace
     if (!cal.valid())
       return false;
     const Eigen::Matrix3d R_g2w = r_gimbal_to_world(imu_q);
-    const Eigen::Vector3d p_g = R_g2w.transpose() * p_world;          // → 云台系
+    const Eigen::Vector3d p_g = R_g2w.transpose() * p_world;          // -> 云台系
     const Eigen::Vector3d p_c = cal.camera_to_gimbal.transpose() *
-                                (p_g - cal.camera_to_gimbal_translation);   // → 相机系
+                                (p_g - cal.camera_to_gimbal_translation);   // -> 相机系
     if (p_c.z() <= 0.1)
       return false;                                                   // 在相机后方
 
@@ -555,8 +555,12 @@ int main(int argc, char **argv)
   training::io::IoContext devices{config};
   training::TrackingState tracking;
 
-  training::truth::ShmTruth truth;
-  bool truth_ok{training::dbg::truth && truth.open()};
+  training::truth::SimTruth truth;
+  // 真值改用 ROS 话题 /simulator/marker（旧的 /tmp/talos_ipc_meta 在本机不存在）。
+  // ⚠ 订阅必须在 devices.open() **之后**建立：
+  //   IoContext 的 node_ 是在 open() 里创建的，之前 devices.node() 返回 nullptr，
+  //   SimTruth::open 会直接失败 —— 那就是"面板仍然没有数据"的原因。
+  bool truth_ok{false};
   std::vector<training::truth::Target> truth_targets;
   std::vector<training::truth::Rune> truth_runes;
   std::deque<TruthSample> truth_hist;
@@ -567,6 +571,16 @@ int main(int argc, char **argv)
   const bool det_log_ok{training::dbg::pred_log && det_log.open("simulation/outputs/det_log.csv")};
 
   devices.open();
+
+  // 节点已就绪，此时才能挂真值订阅
+  truth_ok = training::dbg::truth && truth.open(devices.node());
+  if (training::dbg::truth)
+  {
+    std::printf("[truth] 真值源 = /simulator/marker  %s（node=%s）\n",
+                truth_ok ? "订阅成功" : "订阅失败",
+                devices.node() ? "已创建" : "**空指针**");
+    std::fflush(stdout);
+  }
 
   // 把启动默认值写进事件日志（这样日志里总能找到"本次运行是什么配置"）
   {
@@ -690,11 +704,70 @@ int main(int argc, char **argv)
       if (truth_ok)
       {
         truth.poll(truth_targets, truth_runes);
+        // poll() 给的是**相机光学系**位置，这里换算到我们自己的世界系，
+        // 好和 p_pred 同一约定比较（用的就是我们自己的 R，不加任何假设）。
+        if (!truth_targets.empty())
+        {
+          const Eigen::Matrix3d Rc2g =
+              (calibration.camera_to_gimbal.rows() == 3 &&
+               calibration.camera_to_gimbal.cols() == 3)
+                  ? calibration.camera_to_gimbal
+                  : Eigen::Matrix3d::Identity();
+          const Eigen::Matrix3d Rg2w = r_gimbal_to_world(input->imu_q);
+          for (auto &t : truth_targets)
+          {
+            const Eigen::Vector3d pc(t.position[0], t.position[1], t.position[2]);
+            const Eigen::Vector3d pw = Rg2w * (Rc2g * pc);
+            t.position[0] = static_cast<float>(pw.x());
+            t.position[1] = static_cast<float>(pw.y());
+            t.position[2] = static_cast<float>(pw.z());
+          }
+        }
         if (truth_targets.empty())
         {
           static int warn = 0;
           if (++warn == 60 && training::dbg::truth)
-            std::printf("[truth] 共享内存可读，但 target_count=0（仿真器可能暂停或未生成靶车）\n");
+            std::printf("[truth] /simulator/marker 上还没有装甲板（仿真器可能暂停或未生成靶车）\n");
+        }
+        else
+        {
+          // 只打一次：确认收到真值，并给出它的坐标系取值，
+          // 便于和 [calib] 的 p_world 对比，确认两套坐标是否同一个约定。
+          // 只打一次：把自己和**所有**装甲板列出来，用来标定两套坐标的关系。
+          // 光看"选中的那块"没用 —— 选错了会让人以为真值本身错。
+          static bool first = true;
+          if (first && training::dbg::truth)
+          {
+            first = false;
+            std::printf("[truth] 收到 %zu 块装甲板（已减去原点）\n", truth_targets.size());
+            std::printf("[truth] /tf 里的帧数 = %zu\n", truth.frame_count());
+            std::printf("[truth] 我们的估计 p_world=(%+.2f,%+.2f,%+.2f) |p|=%.2f  "
+                        "p_gimbal=(%+.2f,%+.2f,%+.2f)\n",
+                        tracking.position.x(), tracking.position.y(), tracking.position.z(),
+                        tracking.position.norm(),
+                        training::g_target_gimbal.x(),
+                        training::g_target_gimbal.y(),
+                        training::g_target_gimbal.z());
+            // **全部打印**（22 块也不多），按 id 排序。
+            // 按 id 排是为了多次运行之间能逐行对比；d 只是参考，不参与挑选。
+            std::vector<const training::truth::Target *> v;
+            v.reserve(truth_targets.size());
+            for (const auto &t : truth_targets)
+              v.push_back(&t);
+            std::sort(v.begin(), v.end(), [](const auto *a, const auto *b)
+                      { return a->armor_label < b->armor_label; });
+            for (const auto *t : v)
+            {
+              const Eigen::Vector3d tp(t->position[0], t->position[1], t->position[2]);
+              std::printf("[truth]   id=%2u  d=%6.2f  (%+7.3f,%+7.3f,%+7.3f)  "
+                          "|t|=%6.3f  yaw=%+7.1f\u00b0\n",
+                          static_cast<unsigned>(t->armor_label),
+                          (tp - tracking.position).norm(),
+                          t->position[0], t->position[1], t->position[2],
+                          tp.norm(), t->yaw * 180.0 / 3.14159265358979);
+            }
+            std::fflush(stdout);
+          }
         }
         if (!truth_targets.empty())
         {
@@ -781,7 +854,7 @@ int main(int argc, char **argv)
           training::g_gimbal_yaw = std::atan2(R(1, 0), R(0, 0));
           // imu_q = Rz(yaw)·Ry(−pitch)·Rx(roll)  ⇒  R(2,0) = sin(pitch)
           // 所以直接 asin 就得到 pitch。之前多了一个负号，导致
-          // g_gimbal_pitch 与 [IO] 打印的 pitch 反号 → 伺服环越跑越抬头。
+          // g_gimbal_pitch 与 [IO] 打印的 pitch 反号 -> 伺服环越跑越抬头。
           training::g_gimbal_pitch = std::asin(std::clamp(R(2, 0), -1.0, 1.0));
         }
 
@@ -820,8 +893,8 @@ int main(int argc, char **argv)
                        .count() < 0.5)
       {
         // ---- 丢目标时的指令保持（通讯层，关键）----
-        // 仿真器收到 target_state == 0 会把 target_angles 置空 → 云台**停在原地**，
-        // 于是"有目标→无目标→有目标"会让云台走走停停、永远收敛不到位。
+        // 仿真器收到 target_state == 0 会把 target_angles 置空 -> 云台**停在原地**，
+        // 于是"有目标->无目标->有目标"会让云台走走停停、永远收敛不到位。
         // 这里在丢目标 0.5 s 内继续发送上一条有效指令（control=true），把动作走完。
         command = last_cmd;
         command.shoot = false;
@@ -940,19 +1013,25 @@ int main(int argc, char **argv)
         const char *roi_txt = (roi_mode == RoiMode::kAuto)     ? "auto"
                               : (roi_mode == RoiMode::kManual) ? "manual"
                                                                : "off";
-        char hud[200];
-        std::snprintf(hud, sizeof(hud),
-                      "[%s] %zu targets  %.1fms  ROI:%s  refine:%s  drag:%s  n:%dms  poff:%+.1f°  mot:%s  m:mode z:roi p:refine d:drag u/i:pitch c:calib",
+        // 状态分两行显示：一行放"检测/IO"状态，一行放"瞄准参数"。
+        // 原来挤成一行约 110 字符，1280 宽也要溢出。
+        const cv::Scalar hud_col = (mode == training::DetMode::kArmor)
+                                       ? cv::Scalar(0, 255, 0)
+                                       : cv::Scalar(0, 128, 255);
+        char hud1[128];
+        std::snprintf(hud1, sizeof(hud1), "%s  %zu  %.1fms  ROI:%s  %s  drag:%s",
                       mode == training::DetMode::kArmor ? "ARMOR" : "RUNE",
                       detections.size(), last_ms, roi_txt, refine_name(refine_mode),
-                      training::g_ballistics_drag ? "on" : "off",
+                      training::g_ballistics_drag ? "on" : "off");
+        char hud2[128];
+        std::snprintf(hud2, sizeof(hud2), "n:%dms  poff:%+.1f  mot:%s",
                       static_cast<int>(training::g_pred_lead_s * 1000.0 + 0.5),
                       training::g_pitch_offset * 180.0 / M_PI,
                       training::g_motion == 0 ? "S" : (training::g_motion == 1 ? "M" : "R"));
-        cv::putText(canvas, hud, cv::Point(12, 26), cv::FONT_HERSHEY_SIMPLEX, 0.65,
-                    mode == training::DetMode::kArmor ? cv::Scalar(0, 255, 0)
-                                                      : cv::Scalar(0, 128, 255),
-                    2);
+        cv::putText(canvas, hud1, cv::Point(10, 22), cv::FONT_HERSHEY_SIMPLEX, 0.55,
+                    hud_col, 1);
+        cv::putText(canvas, hud2, cv::Point(10, 44), cv::FONT_HERSHEY_SIMPLEX, 0.55,
+                    hud_col, 1);
       }
 
       if (mode == training::DetMode::kArmor)
@@ -1031,7 +1110,7 @@ int main(int argc, char **argv)
       {
         training::g_g2w_mode = (training::g_g2w_mode + 1) % 4;
         static const char *nm[] = {"R", "R^T", "Rz(+90)R", "Rz(-90)R"};
-        log_gui("k", "云台→世界 模式", nm[training::g_g2w_mode]);
+        log_gui("k", "云台->世界 模式", nm[training::g_g2w_mode]);
       }
       else if (key == 'n' || key == 'N')
       {
