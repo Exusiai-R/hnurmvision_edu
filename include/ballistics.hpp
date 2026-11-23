@@ -98,6 +98,36 @@ namespace training
   inline Eigen::Vector3d g_target_gimbal_vel{Eigen::Vector3d::Zero()};
   inline bool g_target_gimbal_valid{false};
 
+  // ==================== 改动 A：瞄准用「滤波后」的位置 ====================
+  // 背景（A 级机理）：
+  //   平移靶在仿真器里只做**横向**摆动（training.rs:29，p.z += A·sin(2πt/T)，
+  //   A=0.5 m、T=4 s、观测距离 3 m），斜距只变化 41 mm ⇒ **仰角需求 ≈ 0.2°**。
+  //   但 `g_target_gimbal` 一直用的是 `R_c2g·p_cam`，即**未滤波的 PnP**。
+  //   单目 PnP 的深度噪声 30~120 mm，3 m 处折算成仰角 0.6°~2.3°，
+  //   而俯仰通道**没有死区**（偏航有 1.0°），于是噪声被当成目标运动全量跟进
+  //   ⇒ 表现为"上下抖动"。
+  //
+  //   所以这里增加一个开关：
+  //     true  → g_target_gimbal = R_gimbal2world^T · state.position（滤波器输出）
+  //     false → g_target_gimbal = R_c2g · p_cam                  （原始 PnP，旧行为）
+  //   两者都会写进 g_aim_pos_raw / g_aim_pos_filt，供打点对比。
+  inline bool g_aim_use_filtered{true};
+
+  // 供打点：本帧两种候选位置（云台系），以及最终选用的那个
+  inline Eigen::Vector3d g_aim_pos_raw{Eigen::Vector3d::Zero()};   // 原始 PnP
+  inline Eigen::Vector3d g_aim_pos_filt{Eigen::Vector3d::Zero()};  // 滤波后
+  inline Eigen::Vector3d g_aim_pos_used{Eigen::Vector3d::Zero()};  // 实际用哪个
+
+  // ==================== 改动 0：抖动诊断打点 ====================
+  // 每 g_aim_trace_every 帧打一行，内容：
+  //   elev（目标相对光轴的仰角偏差，°）
+  //   d_elev（仰角变化率，°/s）        ← 判据：真实需求只有 ~0.2°/s 量级
+  //   aim_z−pos_z（250 ms 外推把 z 推出去多少，mm） ← 判据：>50 mm 说明 vz 在乱飞
+  //   vz（滤波器输出的 z 速度，m/s）
+  //   pitch 指令的一阶差分（°/帧）
+  inline bool g_aim_trace{true};
+  inline int g_aim_trace_every{10};
+
   struct ProjectileParams
   {
     double v0{25.0};        // 初速 m/s

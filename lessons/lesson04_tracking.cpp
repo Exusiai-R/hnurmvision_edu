@@ -789,12 +789,26 @@ namespace training
       training::g_target_cam = p_cam;
       training::g_target_cam_valid = true;
 
-      // 相机系速度：最近 6 帧最小二乘（不经过世界系，方向不会被坐标偏置带歪）
-      training::g_target_gimbal =
+      const Eigen::Matrix3d R_g2w = r_gimbal_to_world(imu_q);
+
+      // ---- 改动 A：瞄准位置用「原始 PnP」还是「滤波器输出」 ----
+      //   raw  = R_c2g·p_cam + t                （旧行为，含单目深度噪声）
+      //   filt = R_gimbal2world^T · state.position （CV/CTRV 输出，平滑）
+      // 两种都算出来打点，实际用哪个由 training::g_aim_use_filtered 决定。
+      const Eigen::Vector3d p_raw =
           R_c2g_e * p_cam + calibration.camera_to_gimbal_translation;
+      const Eigen::Vector3d p_filt = R_g2w.transpose() * state.position;
+      training::g_aim_pos_raw = p_raw;
+      training::g_aim_pos_filt = p_filt;
+
+      const bool filt_ok = p_filt.allFinite() && p_filt.norm() > 0.3 &&
+                           p_filt.norm() < 12.0;
+      const bool use_filt = training::g_aim_use_filtered && filt_ok;
+      training::g_target_gimbal = use_filt ? p_filt : p_raw;
+      training::g_aim_pos_used = training::g_target_gimbal;
+
       const Eigen::Vector3d v_world = state.velocity;
-      training::g_target_gimbal_vel =
-          r_gimbal_to_world(imu_q).transpose() * v_world;
+      training::g_target_gimbal_vel = R_g2w.transpose() * v_world;
       training::g_target_gimbal_valid = state.phase == TrackingState::Phase::kTracking;
     }
 
