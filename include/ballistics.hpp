@@ -32,7 +32,7 @@ namespace training
   inline double g_gimbal_yaw{0.0};
   inline double g_gimbal_pitch{0.0};
 
-  // 云台系 → 世界系 的固定偏置角（rad）。
+  // 云台系 -> 世界系 的固定偏置角（rad）。
   // vision_recv_data 里的 yaw 与真实世界朝向差这个角度；
   // 可在运行时用 [ / ] 键微调，找到让云台真正对准目标的值。
   // 默认 0：真正的换算是 R_g2w = imu_q^T（见讲义），偏置只用于现场微调
@@ -59,7 +59,7 @@ namespace training
   // pitch 常数偏差，单位与**反馈角**一致（正值 = 让云台更"抬头"）。
   // 因为 cmd = −(反馈量) + offset，所以 offset 为正时实际是**压低**瞄准线。
   // 2026-11-17：日志证实伺服公式本身是对的（gp=23.82, elev=−5.95, drop=1.21
-  // → cmd=−19.08 → 目标反馈 +19.08 = A(17.87)+drop(1.21)），
+  // -> cmd=−19.08 -> 目标反馈 +19.08 = A(17.87)+drop(1.21)），
   // 问题在**命令没有被执行**（大量 target_state=0 让仿真器把 target_angles 置空）。
   // 所以偏置保持 0，先用 u/i 微调。
   // 2026-11-17：实测定为 −1.25°（见 172001 那轮：off=0 时收敛在 28.40，
@@ -67,7 +67,6 @@ namespace training
   inline double g_pitch_offset{-1.25 * M_PI / 180.0};
   // yaw 的同类偏置（一般不用动，留作对准偏差微调）
   inline double g_yaw_offset{0.0};
-
 
   // ---- 整车运动状态（由 lesson04 每帧判定，lesson05 用来选限速档位/冻结策略）----
   //   0 = 静止   1 = 平移   2 = 自旋
@@ -79,8 +78,8 @@ namespace training
   inline bool g_calib{false};
 
   // 目标在**云台系**下的位置/速度。由 lesson04 直接写入（PnP 结果，不经过世界系变换），
-  // 因此与"云台系→世界系"的约定无关。lesson05 用它算角度增量，天然消除坐标系偏置。
-  // 云台系→世界系 的换算模式（运行时用 k 键切换，用[静止靶时 p_world 的抖动最小]来挑）
+  // 因此与"云台系->世界系"的约定无关。lesson05 用它算角度增量，天然消除坐标系偏置。
+  // 云台系->世界系 的换算模式（运行时用 k 键切换，用[静止靶时 p_world 的抖动最小]来挑）
   //   0: R(imu_q)            1: R(imu_q)^T
   //   2: Rz(+90°)·R(imu_q)   3: Rz(-90°)·R(imu_q)
   inline int g_g2w_mode{1};
@@ -92,7 +91,7 @@ namespace training
   inline bool g_target_cam_valid{false};
   // 目标在**相机系**下的速度（由最近几帧 PnP 位置最小二乘拟合）。
   // 不经过世界系，因此不受任何坐标系偏置影响 —— 提前量的方向就靠它。
-  // 相机系→云台系 的旋转（由 lesson04 每帧写入，lesson05 用来旋转速度）
+  // 相机系->云台系 的旋转（由 lesson04 每帧写入，lesson05 用来旋转速度）
 
   inline Eigen::Vector3d g_target_gimbal{Eigen::Vector3d::Zero()};
   inline Eigen::Vector3d g_target_gimbal_vel{Eigen::Vector3d::Zero()};
@@ -108,15 +107,15 @@ namespace training
   //   ⇒ 表现为"上下抖动"。
   //
   //   所以这里增加一个开关：
-  //     true  → g_target_gimbal = R_gimbal2world^T · state.position（滤波器输出）
-  //     false → g_target_gimbal = R_c2g · p_cam                  （原始 PnP，旧行为）
+  //     true  -> g_target_gimbal = R_gimbal2world^T · state.position（滤波器输出）
+  //     false -> g_target_gimbal = R_c2g · p_cam                  （原始 PnP，旧行为）
   //   两者都会写进 g_aim_pos_raw / g_aim_pos_filt，供打点对比。
   inline bool g_aim_use_filtered{true};
 
   // 供打点：本帧两种候选位置（云台系），以及最终选用的那个
-  inline Eigen::Vector3d g_aim_pos_raw{Eigen::Vector3d::Zero()};   // 原始 PnP
-  inline Eigen::Vector3d g_aim_pos_filt{Eigen::Vector3d::Zero()};  // 滤波后
-  inline Eigen::Vector3d g_aim_pos_used{Eigen::Vector3d::Zero()};  // 实际用哪个
+  inline Eigen::Vector3d g_aim_pos_raw{Eigen::Vector3d::Zero()};  // 原始 PnP
+  inline Eigen::Vector3d g_aim_pos_filt{Eigen::Vector3d::Zero()}; // 滤波后
+  inline Eigen::Vector3d g_aim_pos_used{Eigen::Vector3d::Zero()}; // 实际用哪个
 
   // ==================== 改动 0：抖动诊断打点 ====================
   // 每 g_aim_trace_every 帧打一行，内容：
@@ -127,6 +126,25 @@ namespace training
   //   pitch 指令的一阶差分（°/帧）
   inline bool g_aim_trace{true};
   inline int g_aim_trace_every{10};
+
+  // ==================== 改动 C：纵向速度（vz）限幅 ====================
+  // 依据（2026-11-23/24 两轮实测）：
+  //   平移靶在仿真器里**只做横向摆动**（training.rs:29），真值 vz ≡ 0。
+  //   但两轮日志里 |vz| 的 p90 分别是 0.78 / 2.55 m/s，|vz|>1.0 的帧占 9.2% / 23.4%。
+  //   而 solve_aim 会把目标位置沿 v 外推 (τ + pp.latency) ≈ 0.25 s：
+  //       vz=0.3 m/s -> z 偏  75 mm -> 仰角偏 1.6°
+  //       vz=1.0 m/s -> z 偏 250 mm -> 仰角偏 5.3°
+  //       vz=2.0 m/s -> z 偏 500 mm -> 仰角偏 10.5°
+  //   ⇒ 这就是「上下抖动」里最脏的一项。
+  //
+  // 地面机器人竖直速度的物理上限远小于 0.3 m/s（跳起来也到不了），
+  // 所以直接限幅即可：只砍 vz，横向速度（真值 0.785 m/s 峰值）不动。
+  inline bool g_aim_clamp_vz{true};
+  inline double g_aim_vz_limit{0.30}; // m/s
+
+  // 供打点：限幅前 / 后的 vz
+  inline double g_aim_vz_raw{0.0};
+  inline double g_aim_vz_used{0.0};
 
   struct ProjectileParams
   {

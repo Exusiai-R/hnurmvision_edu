@@ -135,6 +135,19 @@ namespace training
     // 不能用"相机系 6 帧拟合"——云台一转，p_cam 跟着变，拟合出来的是
     // 云台角速度而不是目标速度（实测 drop 在 −5.7 与 +1.6 之间跳，就是它造成的）。
     Eigen::Vector3d v = g_target_gimbal_valid ? g_target_gimbal_vel : target.velocity;
+
+    // ==================== 改动 C：纵向速度限幅 ====================
+    // 平移靶在仿真器里只做**横向**摆动，真值 vz ≡ 0；而实测 |vz| p90 有 0.78~2.55 m/s。
+    // solve_aim 会沿 v 外推 (τ + latency) ≈ 0.25 s，于是：
+    //     vz=0.3 → z 偏  75 mm → 仰角偏 1.6°
+    //     vz=1.0 → z 偏 250 mm → 仰角偏 5.3°
+    //     vz=2.0 → z 偏 500 mm → 仰角偏 10.5°   ← 这就是"上下抖动"
+    // 只砍 z，横向速度（真值峰值 0.785 m/s）保持不动。
+    training::g_aim_vz_raw = v.z();
+    if (training::g_aim_clamp_vz)
+      v.z() = std::clamp(v.z(), -training::g_aim_vz_limit, training::g_aim_vz_limit);
+    training::g_aim_vz_used = v.z();
+
     // 物理上限保护：地面机器人不可能超过 6 m/s
     const double vn = v.norm();
     if (vn > 6.0)
@@ -332,11 +345,13 @@ namespace training
         if (++n % std::max(1, training::g_aim_trace_every) == 0)
         {
           std::printf("[trace] elev=%+6.2f°  d_elev=%+7.1f°/s  "
-                      "dz_pred=%+6.1f mm  vz=%+5.2f  dp=%+5.2f°/帧  "
-                      "src=%s\n",
+                      "dz_pred=%+6.1f mm  vz=%+5.2f→%+5.2f  dp=%+5.2f°/帧  "
+                      "src=%s%s\n",
                       elev * 180.0 / M_PI, d_elev, dz_pred,
-                      v.z(), dp * 180.0 / M_PI,
-                      training::g_aim_use_filtered ? "filt" : "raw");
+                      training::g_aim_vz_raw, training::g_aim_vz_used,
+                      dp * 180.0 / M_PI,
+                      training::g_aim_use_filtered ? "filt" : "raw",
+                      training::g_aim_clamp_vz ? "" : " (z未限幅)");
           std::fflush(stdout);
         }
       }
