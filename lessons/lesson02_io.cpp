@@ -103,7 +103,24 @@ namespace training::io
                                                                      { latest_image_ = std::move(msg); });
 
     recv_sub_ = node_->create_subscription<hnurm_interfaces::msg::VisionRecvData>("/vision_receive_data", qos, [this](hnurm_interfaces::msg::VisionRecvData::SharedPtr msg)
-                                                                                  { latest_recv_ = std::move(msg); });
+                                                                                  {
+                                                                                    latest_recv_ = msg;
+                                                                                    // 改动 E1：按时间戳缓存姿态，供 attitude_at() 取用
+                                                                                    AttSample a;
+                                                                                    a.stamp = rclcpp::Time(msg->header.stamp);
+                                                                                    a.yaw_deg = msg->yaw;
+                                                                                    a.pitch_deg = msg->pitch;
+                                                                                    a.roll_deg = msg->roll;
+                                                                                    if (att_hist_.empty() || a.stamp > att_hist_.back().stamp)
+                                                                                      att_hist_.push_back(a);
+                                                                                    else
+                                                                                      att_hist_.push_back(a); // 乱序也收，取用时按时间找
+                                                                                    const rclcpp::Time cutoff =
+                                                                                        a.stamp - rclcpp::Duration::from_seconds(0.6);
+                                                                                    while (att_hist_.size() > 2 && att_hist_.front().stamp < cutoff)
+                                                                                      att_hist_.pop_front();
+                                                                                    if (att_hist_.size() > 400)
+                                                                                      att_hist_.pop_front(); });
 
     send_pub_ = node_->create_publisher<hnurm_interfaces::msg::VisionSendData>("/vision_send_data", qos);
 
@@ -112,6 +129,90 @@ namespace training::io
 
     base_ros_ = node_->now();
     base_steady_ = Clock::now();
+  }
+
+  // 改动 E1：取**图像时刻**的姿态。
+  //   区间内：线性插值（yaw 用 shortest-angle 展开，避免 ±180° 跳变）
+  //   晚于最新样本：用最后两点线性外推，但最多外推 kMaxExtrapMs
+  //   早于最早样本：用最早那个
+  bool IoContext::attitude_at(const rclcpp::Time &stamp, double &yaw, double &pitch,
+                              double &roll)
+  {
+    constexpr double kMaxExtrapMs = 50.0;
+
+    last_att_interp_ = false;
+    last_att_span_ms_ = 0.0;
+    if (att_hist_.empty())
+      return false;
+
+    // 找第一个 >= stamp 的样本
+    std::size_t hi = 0;
+    while (hi < att_hist_.size() && att_hist_[hi].stamp < stamp)
+      ++hi;
+
+    auto to_ms = [](const rclcpp::Duration &d)
+    { return d.nanoseconds() / 1e6; };
+
+    if (hi == 0) // 早于最早样本：就用最早
+    {
+      yaw = att_hist_.front().yaw_deg;
+      pitch = att_hist_.front().pitch_deg;
+      roll = att_hist_.front().roll_deg;
+      last_att_dt_ms_ = -to_ms(stamp - att_hist_.front().stamp);
+      return true;
+    }
+    if (hi >= att_hist_.size()) // 晚于最新样本：外推
+    {
+      const AttSample &b = att_hist_[att_hist_.size() - 1];
+      const double dt = to_ms(stamp - b.stamp);
+      last_att_dt_ms_ = dt;
+      if (att_hist_.size() < 2 || dt > kMaxExtrapMs || dt <= 0.0)
+      {
+        yaw = b.yaw_deg;
+        pitch = b.pitch_deg;
+        roll = b.roll_deg;
+        return true;
+      }
+      const AttSample &a = att_hist_[att_hist_.size() - 2];
+      const double span = to_ms(b.stamp - a.stamp);
+      if (span <= 0.0)
+      {
+        yaw = b.yaw_deg;
+        pitch = b.pitch_deg;
+        roll = b.roll_deg;
+        return true;
+      }
+      const double k = std::clamp(dt / span, 0.0, 1.0);
+      const double dyaw = std::remainder(b.yaw_deg - a.yaw_deg, 360.0);
+      yaw = b.yaw_deg + dyaw * k;
+      pitch = b.pitch_deg + (b.pitch_deg - a.pitch_deg) * k;
+      roll = b.roll_deg + (b.roll_deg - a.roll_deg) * k;
+      last_att_interp_ = true;
+      last_att_span_ms_ = span;
+      return true;
+    }
+
+    // 正常区间：在 hi-1 与 hi 之间插值
+    const AttSample &a = att_hist_[hi - 1];
+    const AttSample &b = att_hist_[hi];
+    const double span = to_ms(b.stamp - a.stamp);
+    const double off = to_ms(stamp - a.stamp);
+    if (span <= 0.0)
+    {
+      yaw = b.yaw_deg;
+      pitch = b.pitch_deg;
+      roll = b.roll_deg;
+      return true;
+    }
+    last_att_dt_ms_ = std::min(off, span - off); // 到最近样本的距离
+    const double k = std::clamp(off / span, 0.0, 1.0);
+    const double dyaw = std::remainder(b.yaw_deg - a.yaw_deg, 360.0);
+    yaw = a.yaw_deg + dyaw * k;
+    pitch = a.pitch_deg + (b.pitch_deg - a.pitch_deg) * k;
+    roll = a.roll_deg + (b.roll_deg - a.roll_deg) * k;
+    last_att_interp_ = true;
+    last_att_span_ms_ = span;
+    return true;
   }
 
   std::optional<SensorData> IoContext::read()
@@ -168,7 +269,17 @@ namespace training::io
 
     data.timestamp = base_steady_ +
                      std::chrono::nanoseconds((stamp - base_ros_).nanoseconds());
-    data.imu_q = to_quaternion(latest_recv_->yaw, latest_recv_->pitch, latest_recv_->roll);
+    // 改动 E1：姿态取**图像时刻**，而不是"最新一帧反馈"。
+    // 取不到历史（例如刚启动）才退回最新一帧。
+    {
+      double y = latest_recv_->yaw, p = latest_recv_->pitch, r = latest_recv_->roll;
+      if (!attitude_at(stamp, y, p, r))
+      {
+        last_att_interp_ = false;
+        last_att_dt_ms_ = 999.0; // 打点：说明退化了
+      }
+      data.imu_q = to_quaternion(y, p, r);
+    }
 
     if (latest_recv_->bullet_speed.data > 0)
     {
@@ -186,8 +297,12 @@ namespace training::io
     {
       next_log_ = now + std::chrono::milliseconds(500); // 2 行/秒，视频里更"活"
       if (training::dbg::io)
-        std::printf("[IO] yaw=%7.2f  pitch=%6.2f  bullet=%5.1f m/s  frames=%d\n",
-                    latest_recv_->yaw, latest_recv_->pitch, data.bullet_speed, frame_count_);
+        // att= 距离最近姿态样本多远（改动 E1 前这个值是「图像与最新反馈之差」，
+        // 最坏 100 ms；现在应在半个反馈周期内，约 5~15 ms）
+        std::printf("[IO] yaw=%7.2f  pitch=%6.2f  bullet=%5.1f m/s  frames=%d  "
+                    "att=%+5.1fms interp=%d\n",
+                    latest_recv_->yaw, latest_recv_->pitch, data.bullet_speed, frame_count_,
+                    last_att_dt_ms_, last_att_interp_ ? 1 : 0);
       std::fflush(stdout);
     }
 

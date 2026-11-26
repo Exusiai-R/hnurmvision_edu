@@ -138,7 +138,7 @@ namespace training
 
       // 2. 圆心：已知半径 r，Gauss-Newton 拟合 min Σ(|p_i − C| − r)²
       //
-      //    为什么不能直接用"坐标中位数/均值"当圆心：
+      //    不直接用"坐标中位数/均值"当圆心：
       //    装甲板只在朝向相机的一小段圆弧上可见，样本集中在弧上，
       //    均值/中位数都会被拉向弧的方向（实测偏差 150~190 mm，而半径才 200 mm）。
       //    而"到所有点距离都为 r"这个约束在弧上同样有唯一解，从弧附近起步即可收敛（实测 5~7 mm）。
@@ -153,7 +153,7 @@ namespace training
           const double dist = d.norm();
           if (dist < 1e-6)
             continue;
-          const Eigen::Vector2d J = d / dist;   // ∂dist/∂C
+          const Eigen::Vector2d J = d / dist; // ∂dist/∂C
           const double res = dist - radius_;
           H += J * J.transpose();
           g += J * res;
