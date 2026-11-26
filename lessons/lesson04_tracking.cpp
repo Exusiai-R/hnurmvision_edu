@@ -107,7 +107,12 @@ namespace training
     // ---------- 观测有效性门限 ----------
     constexpr float kMinBoxPx{40.0F}; // 框宽下限：小于它解算不可信
     // 切板死区：新候选正面度必须比锁定板高这么多才切（0.17 ≈ 10°）
-    constexpr double kSwitchDeadZone{0.17};
+    constexpr double kSwitchDeadZone{0.17};   // 旧死区（改动 D 后不再参与判定）
+    // ---- 改动 D 的参数 ----
+    constexpr double kSelPosWeight{0.45};     // 打分里"离预测像素位置"的惩罚系数
+    constexpr double kLockGateBox{2.5};       // 锁定板的搜索半径（单位：框宽）
+    constexpr double kCandSameBox{0.5};       // 候选板的身份半径（单位：框宽）
+    constexpr int kSwitchConfirmFrames{3};    // 新板要连续胜出几帧才允许切换
     // 旋转 EKF：omega 超过它才认为是旋转靶；装甲板 yaw 的量测噪声
     // 整车观测（多板圆周 EKF）。打开后旋转段用它的预测；关闭则退回纯 CTRV。
     constexpr bool kOnlineArmorNum{false}; // 板数在线判别（默认关：单板时不可辨识，易抖动）
@@ -148,13 +153,26 @@ namespace training
     }
 
     // 装甲板"正面度"：≈ cos(法向与视线夹角)
-    //   投影宽度 w = fx·W·cosα / z  →  cosα = w·z /(fx·W)
-    // 吉大的做法是"打最正对的那块板"；这里用同一判据，且不需要 PnP。
-    double frontality(const Detection &d, double fx)
+    //
+    // ⚠ 旧实现是**退化**的：它先用框宽反算深度 z = fx·W/w，再算
+    //     w·z/(fx·W) = w·(fx·W/w)/(fx·W) ≡ 1.0
+    //   对任何正常框宽都恒等于 1，于是"选正面度最大者"退化成
+    //   "取检测列表里的第一个" —— 这正是实测 4.9~9.4 次/秒换板的根因。
+    //
+    // 正确做法：用**板的高宽比**。板物理尺寸 W×H，正对时宽高比 = W/H；
+    // 偏转 α 后投影宽 = W·cosα，投影高不变 ⇒
+    //     cosα = (投影宽/投影高) / (W/H)
+    // 宽高从四个关键点取（比轴对齐 AABB 更可靠）。
+    double frontality(const Detection &d)
     {
+      const cv::Point2f *c = d.corners.data();
+      const double w = 0.5 * (cv::norm(c[1] - c[0]) + cv::norm(c[2] - c[3]));
+      const double h = 0.5 * (cv::norm(c[3] - c[0]) + cv::norm(c[2] - c[1]));
+      if (h < 1e-6 || w < 1e-6)
+        return 0.0;
       const double W = d.large_armor ? kLargeW : kSmallW;
-      const double z = fx * W / std::max(static_cast<double>(d.box.width), 1.0);
-      return std::clamp(d.box.width * z / (fx * W), 0.0, 1.0);
+      const double nominal = W / kArmorH;          // 正对时的宽高比
+      return std::clamp((w / h) / nominal, 0.0, 1.0);
     }
 
     cv::Point2f center_of(const cv::Point2f c[4])
@@ -352,52 +370,141 @@ namespace training
     // 1. 筛选：通过二维框宽估测的距离筛选
     const double fx{calibration.matrix.at<double>(0, 0)};
 
-    // 选板：正面度最大者（吉大方案），带死区迟滞避免帧间反复切板。
-    // 门 1：框太小时单目距离和 PnP 深度都不可信，直接跳过。
-    int best_idx{-1};
-    double best_face{-1.0};
-    for (size_t i{0}; i < detections.size(); ++i)
+    // ==================== 改动 D：选板稳健化 ====================
+    // 旧逻辑的两个致命问题（实测 4.9~9.4 次/秒换板）：
+    //   ① frontality 恒等于 1.0（见其定义处注释）⇒ "取最大正面度" = "取第一个"
+    //   ② 锁定板一旦不在 dpx 半径内，就掉进那个"取第一个"的全局选择 ⇒ 乱切
+    //
+    // 新逻辑四条：
+    //   D1 打分 = 真正面度 − 位置连续性惩罚（离预测位置越远越扣分）
+    //   D2 切换必须连续 kSwitchConfirmFrames 帧胜出
+    //   D3 位置比较用**预测像素位置**（上一帧位置 + 像素速度 × dt）
+    //   D4 class_id（板编号）作为"同一块板"的硬身份，优先保持
     {
-      if (detections[i].box.width < kMinBoxPx)
-        continue;
-      const double face{frontality(detections[i], fx)};
-      if (face > best_face)
-      {
-        best_face = face;
-        best_idx = static_cast<int>(i);
-      }
-    }
-    if (best_idx < 0)
-      return std::nullopt;
+      // D3：本帧的预测像素位置。state.last_stamp 此处还没更新，仍是上一帧。
+      double dt_sel{0.031};
+      if (state.last_stamp.time_since_epoch().count() != 0)
+        dt_sel = std::clamp(
+            std::chrono::duration<double>(timestamp - state.last_stamp).count(), 0.005, 0.2);
+      const cv::Point2f pred_px{
+          state.target_px.x + state.px_velocity.x * static_cast<float>(dt_sel),
+          state.target_px.y + state.px_velocity.y * static_cast<float>(dt_sel)};
 
-    // 死区：上一帧锁定的板仍可见时，只有新候选"明显更正对"才切板
-    if (state.target_px.x >= 0.0F && state.locked_face > 0.0F)
-    {
+      auto score_of = [&](size_t i) -> double
+      {
+        const double face{frontality(detections[i])};
+        const double w{std::max(static_cast<double>(detections[i].box.width), 8.0)};
+        const cv::Point2f c{center_of(detections[i].corners.data())};
+        const double dpx{(state.target_px.x >= 0.0F) ? cv::norm(c - pred_px) : 0.0};
+        return face - kSelPosWeight * (dpx / w);
+      };
+
+      int global_idx{-1};
+      double global_score{-1e9};
+      int lock_idx{-1};
+      double lock_score{-1e9};
       for (size_t i{0}; i < detections.size(); ++i)
       {
-        const cv::Point2f c{center_of(detections[i].corners.data())};
-        const double dpx{cv::norm(c - state.target_px)};
-        const bool same_plate =
-            dpx < 1.0 * std::max(detections[i].box.width, 8.0F) ||
-            (detections[i].class_id == state.target_class_id &&
-             dpx < 2.0 * std::max(detections[i].box.width, 8.0F));
-        if (same_plate)
+        if (detections[i].box.width < kMinBoxPx)
+          continue;
+        const double sc{score_of(i)};
+        if (sc > global_score)
         {
-          const double face{frontality(detections[i], fx)};
-          if (face + kSwitchDeadZone > best_face) // 没明显更正对 → 保持锁定
+          global_score = sc;
+          global_idx = static_cast<int>(i);
+        }
+        // 同一块板：**位置**是身份（编号会抖——代码注释里早就记过"310 次换号里
+        // 142 次位置几乎没动"，所以不能拿 class_id 当身份）
+        const cv::Point2f c{center_of(detections[i].corners.data())};
+        const double w{std::max(static_cast<double>(detections[i].box.width), 8.0)};
+        const double dpx{cv::norm(c - pred_px)};
+        if (state.lock_class_id >= 0 && dpx < kLockGateBox * w)
+        {
+          if (sc > lock_score)
           {
-            best_idx = static_cast<int>(i);
-            best_face = face;
+            lock_score = sc;
+            lock_idx = static_cast<int>(i);
           }
-          break;
+        }
+      }
+      if (global_idx < 0)
+        return std::nullopt;
+
+      if (state.lock_class_id < 0)
+      {
+        // 还没上锁：直接用全局最优，并立刻上锁
+        state.selected_idx = global_idx;
+        state.lock_class_id = detections[static_cast<size_t>(global_idx)].class_id;
+        state.lock_miss = 0;
+        state.cand_frames = 0;
+        state.cand_class_id = -1;
+      }
+      else if (lock_idx >= 0)
+      {
+        // 锁定的板仍可见 ⇒ 只用它，不参与"谁更正对"的竞争
+        state.selected_idx = lock_idx;
+        state.lock_miss = 0;
+        state.cand_frames = 0;
+        state.cand_class_id = -1;
+      }
+      else
+      {
+        // 锁定的板这一帧没找到
+        ++state.lock_miss;
+        const Detection &gd{detections[static_cast<size_t>(global_idx)]};
+        const int gid{gd.class_id};
+        const cv::Point2f gpx{center_of(gd.corners.data())};
+        const double gwx{std::max(static_cast<double>(gd.box.width), 8.0)};
+        // 候选的身份同样是**位置**：与上一帧候选中心足够近才算同一块
+        const bool same_cand{
+            state.cand_px.x >= 0.0F && cv::norm(gpx - state.cand_px) < kCandSameBox * gwx};
+        if (same_cand)
+          ++state.cand_frames;
+        else
+        {
+          state.cand_frames = 1;
+          state.cand_px = gpx;
+        }
+        state.cand_class_id = gid;
+        if (state.cand_frames >= kSwitchConfirmFrames)
+        {
+          // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
+          std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
+                      state.lock_class_id, gid, state.cand_frames, state.lock_miss);
+          std::fflush(stdout);
+          state.lock_class_id = gid;
+          state.lock_miss = 0;
+          state.cand_frames = 0;
+          state.cand_class_id = -1;
+          state.cand_px = cv::Point2f{-1.0F, -1.0F};
+          state.selected_idx = global_idx;
+        }
+        else
+        {
+          // 还没确认：这一帧**不给观测**，避免把别的高面当成我们的板
+          // （状态机允许 TEMP_LOST 10 帧，可容忍 1~2 帧的空档）
+          return degrade();
         }
       }
     }
-    state.locked_face = static_cast<float>(best_face);
 
-    state.selected_idx = best_idx;
+    if (state.selected_idx < 0)
+      return std::nullopt;
+    const int best_idx{state.selected_idx};
     const Detection &d{detections[static_cast<size_t>(best_idx)]};
     const cv::Point2f px{center_of(d.corners.data())};
+
+    // 改动 D3：维护像素速度（旧代码里 state.px_velocity 从来没被赋值，一直是 0）
+    if (state.target_px.x >= 0.0F)
+    {
+      double dt_v{0.031};
+      if (state.last_stamp.time_since_epoch().count() != 0)
+        dt_v = std::clamp(
+            std::chrono::duration<double>(timestamp - state.last_stamp).count(), 0.005, 0.2);
+      const cv::Point2f v_now{(px.x - state.target_px.x) / static_cast<float>(dt_v),
+                              (px.y - state.target_px.y) / static_cast<float>(dt_v)};
+      state.px_velocity = 0.7F * state.px_velocity + 0.3F * v_now;
+    }
 
     // 注：半径先验现在由 spin_ekf 自己设置（见旋转段 set_prior_radius），
     // 旧的 SpinModel 已不再参与主链路，这里不再调用它的接口。
@@ -724,10 +831,15 @@ namespace training
     {
       // 速度估计不准时，250 ms 外推会把位置放大成米级跳变；限幅后最坏只是"提前量不足"
       // 旋转模型走的是圆周，位移本来就可能接近直径，不做限幅
-      const Eigen::Vector3d shift{p_pred - state.ekf.position()};
+      // ⚠ 限幅的**基准**必须与产生 p_pred 的模型一致。
+      // 旧代码一律用 state.ekf.position()，而 use_cv 时 p_pred 来自 state.kf：
+      // 后台那个 CTRV 一旦发散（ω 被噪声带到 ±12），它的 position 可以跑到几十米，
+      // 于是限幅把 p_pred 硬拽到那个错误位置 —— 实测出现 |p_pred| = 59 m 的尖峰。
+      const Eigen::Vector3d base_pos{use_cv ? state.kf.position() : state.ekf.position()};
+      const Eigen::Vector3d shift{p_pred - base_pos};
       const double n{shift.norm()};
       if (n > kPredMaxShift)
-        p_pred = state.ekf.position() + shift * (kPredMaxShift / n);
+        p_pred = base_pos + shift * (kPredMaxShift / n);
     }
     const Eigen::Vector3d p_pred_cam{to_camera(p_pred, calibration, imu_q)};
     // 此处沿用当前姿态绘制预测框

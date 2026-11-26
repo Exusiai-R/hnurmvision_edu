@@ -49,6 +49,17 @@ namespace training
     float locked_face{0.0F};             // 锁定装甲板的正面度 cos，用于切板死区
     int selected_idx{-1};                // 选中目标的id
 
+    // ---- 改动 D：选板锁（治 4.9~9.4 次/秒的换板）----
+    // class_id 是**装甲板编号**（B1~B5/BS/BO），即"车的哪一面"，
+    // 所以在单目标场景下它本身就是"这块板"的身份。
+    // 之前选板只看 frontality，而 frontality 恒等于 1.0（见 lesson04 的注释），
+    // 从而"选板"退化成为"取检测列表里第一个"，换板频率高达 9 次/秒。
+    int lock_class_id{-1};             // 当前锁定的板编号
+    int lock_miss{0};                  // 连续没找到锁定板的帧数
+    int cand_class_id{-1};             // 候选新板编号（只用于打点）
+    int cand_frames{0};                // 候选连续胜出的帧数（连续 3 帧才允许切换）
+    cv::Point2f cand_px{-1.0F, -1.0F}; // 候选新板的像素中心（位置才是身份）
+
     // Kalman
     KalmanCV kf;
     // 旋转目标（小陀螺/前哨站）用 CTRV-EKF：状态含角速度 ω，能描述绕车体中心的圆周运动
@@ -124,7 +135,8 @@ namespace training
       float spin_r{0.0F};     // m，圆周模型的半径估计
       int spin_on{0};         // 1 = 本帧使用圆周模型
       float latency_ms{0.0F}; // 图像时刻 -> 决策完成的延迟（ms）
-      float aim_x{0.0F};      // 击打点（世界系）
+      // 击打点（世界系）
+      float aim_x{0.0F};
       float aim_y{0.0F};
       float aim_z{0.0F};
       float aim_tau{0.0F}; // 飞行时间 s

@@ -4,6 +4,7 @@
 *.log
 .vscode/
 .idea/
+*.bak
 
 # Local AI-agent workspaces and session records
 /.claude/
