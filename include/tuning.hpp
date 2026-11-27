@@ -55,10 +55,11 @@ namespace training
   struct Tunables
   {
     // ---- 改动 I1：参考轨迹生成器 ----
-    double traj_lead_s{0.055};      // s，速度前馈的提前时间（≈ 1~2 帧 + IO 延迟）
+    double traj_lead_s{0.030};      // s，速度前馈的提前时间（144229 实测：0.055 太大）
     double traj_acc_lim{0.0};       // 预留（仿真器云台无惯性，暂不使用）
     bool   traj_enable{true};       // 关掉即退回旧的 LPF + 分轴限速
-    double traj_k_yaw{1.0};         // 方位目标角的比例（1.0 = 全额修正，限速保证不过冲）
+    double traj_k_yaw{0.45};        // 方位目标角比例（144229 实测：1.0 会 bang-bang 振荡）
+    bool   traj_lpf{true};          // 参考角先过低通（恢复 144229 丢掉的那一级平滑）
     double pred_lead_s{0.25};
     double pitch_max_rate{0.15};
     double yaw_rate_low{0.30};
@@ -75,7 +76,7 @@ namespace training
   };
   inline Tunables g_tune;
 
-  // ---------- 兼容别名：避免大幅修改代码 ----------
+  // ---------- 兼容别名：让老代码一行都不用改 ----------
   inline double &g_pred_lead_s = g_tune.pred_lead_s;
   inline double &g_pitch_max_rate = g_tune.pitch_max_rate;
   inline double &g_yaw_rate_low = g_tune.yaw_rate_low;

@@ -432,6 +432,15 @@ namespace training
         training::g_pitch_locked = false;
       }
 
+      // ★ 首次调用：参考角必须从**当前云台角**起步。
+      //   原代码在这里做的是 prev_yaw = g_gimbal_yaw（你引的那一段）。
+      //   我的 TrajGen 首帧若按 target 初始化，会从 0 rad 开始以 vmax 爬 90°，
+      //   约 1.6 s 才追上——正是原注释里说的"从 0 开始慢慢爬"。这里补回来。
+      if (!traj_yaw.init)
+        traj_yaw.reset(g_gimbal_yaw);
+      if (!traj_pitch.init)
+        traj_pitch.reset(g_gimbal_pitch);
+
       const double yaw_ref = cmd.yaw;
       const double pitch_ref = training::g_pitch_locked
                                    ? traj_pitch.theta  // 冻结：目标就是当前参考
@@ -439,8 +448,22 @@ namespace training
 
       if (training::g_tune.traj_enable)
       {
-        traj_yaw.step(yaw_ref, dt, vmax_yaw, /*wrap=*/true);
-        traj_pitch.step(pitch_ref, dt, vmax_pitch, /*wrap=*/false);
+        // ★ 144229 教训：直接拿"当前测量算出的目标角"喂进轨迹器，等于把
+        //   低通这一级平滑丢掉了；再叠加 K=1.0 与 vmax=1.0 rad/s，
+        //   就成了 4 帧一个来回、±10° 的 bang-bang 极限环。
+        //   这里恢复低通，只让"已平滑的参考"进入轨迹器。
+        const double alpha = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
+        const double yaw_in =
+            training::g_tune.traj_lpf
+                ? traj_yaw.theta + alpha * std::remainder(yaw_ref - traj_yaw.theta, 2.0 * M_PI)
+                : yaw_ref;
+        const double pitch_in =
+            training::g_tune.traj_lpf
+                ? traj_pitch.theta + alpha * (pitch_ref - traj_pitch.theta)
+                : pitch_ref;
+
+        traj_yaw.step(yaw_in, dt, vmax_yaw, /*wrap=*/true);
+        traj_pitch.step(pitch_in, dt, vmax_pitch, /*wrap=*/false);
 
         const double lead = training::g_tune.traj_lead_s;
         cmd.yaw = std::remainder(traj_yaw.command(lead), 2.0 * M_PI);

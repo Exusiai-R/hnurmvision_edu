@@ -189,7 +189,7 @@ namespace training
       return true;
     }
     // 相机系 -> 云台系 -> 世界系
-    // 云台系 → 世界系（模式可选，见 training::g_g2w_mode）
+    // 云台系 -> 世界系（模式可选，见 training::g_g2w_mode）
     Eigen::Matrix3d r_gimbal_to_world(const Eigen::Quaterniond &imu_q)
     {
       const Eigen::Matrix3d R = imu_q.toRotationMatrix();
@@ -380,7 +380,7 @@ namespace training
         {
           // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
           if (training::dbg::sel)
-            std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
+            std::printf("[sel] 换板 %d -> %d（连续 %d 帧，累计丢失 %d 帧）\n",
                       state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
@@ -431,7 +431,7 @@ namespace training
 
     // 门 2b：时间维度——距离不能突然跳变。
     // 实测（2026-11-16）：选板偶尔挑到 4~5.4 m 的远处目标（正常 2.7 m），
-    // 它的 z 更高（2.9 m vs 1.9 m），一帧就把垂直估计拽上去 → 上下抖动。
+    // 它的 z 更高（2.9 m vs 1.9 m），一帧就把垂直估计拽上去 -> 上下抖动。
     {
       const double d_now = p_cam.norm();
       const bool jump =
@@ -589,8 +589,8 @@ namespace training
     state.spin_rate = 0.0;
 
     // ================= 整车运动状态判定 =================
-    //   静止：|v| < kStaticSpeed          → KalmanCV
-    //   平移：其余                        → KalmanCV（匀速直线是 CV 的精确模型）
+    //   静止：|v| < kStaticSpeed          -> KalmanCV
+    //   平移：其余                        -> KalmanCV（匀速直线是 CV 的精确模型）
     //   自旋：|ω| > kSpinOmega（当前关闭）→ CTRV + 圆周模型
     // 用"连续 kMotionVotes 帧一致才切换"做迟滞，避免抖动。
     {
@@ -787,7 +787,7 @@ namespace training
     }
 
     // ---- 弹道解算（北工大《弹道解算及云台角度求解算法》）----
-    // 目标世界状态转到云台系 → Newton 解 (yaw, pitch, τ) → 输出击打点
+    // 目标世界状态转到云台系 -> Newton 解 (yaw, pitch, τ) -> 输出击打点
     {
       ProjectileParams pp;
       pp.v0 = 25.0; // 先用仿真默认弹速
