@@ -50,6 +50,11 @@ namespace training
     bool lpf_valid{false};
     int state_lock_frames{0};
 
+    // ---- 改动 I1：轨迹生成器打点 ----
+    double traj_dbg_yaw{0.0};   // 下发角（deg）
+    double traj_dbg_omega{0.0}; // 参考角速度（deg/s）
+    double traj_dbg_lead{0.0};  // 预留
+
     // ---- 开火保持 ----
     TimePoint hold_until{};
     double hold_yaw{0.0};

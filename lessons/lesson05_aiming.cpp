@@ -1,6 +1,7 @@
 #include "lessons.hpp"
 
 #include "aim_state.hpp"
+#include "traj_gen.hpp"
 #include "ballistics.hpp"
 #include "debug_flags.hpp"
 
@@ -71,6 +72,9 @@ namespace training
     (void)timestamp;
 
     Command cmd;
+
+    // 改动 I1：云台参考轨迹（跨帧状态，代替原 LPF 的 prev_yaw/prev_pitch）
+    static training::TrajGen traj_yaw, traj_pitch;
 
     // ---- 保持上次指令（关键）----
     // IO 层在 control=false 时会下发 yaw=0/pitch=0，等于命令云台立刻回正。
@@ -298,7 +302,7 @@ namespace training
       if (std::abs(dyaw_total) < kYawDeadband)
         cmd.yaw = g_gimbal_yaw;
       else
-        cmd.yaw = std::remainder(g_gimbal_yaw + kYawGain * dyaw_total, 2.0 * M_PI);
+        cmd.yaw = std::remainder(g_gimbal_yaw + training::g_tune.traj_k_yaw * dyaw_total, 2.0 * M_PI);
 
       // ★ 实测耦合：Δelev / Δgp = +1.04
       //   （gp 22.32→18.92 时 elev −7.52→−11.06：gp 变小 ⇒ 目标在画面里更靠下）
@@ -375,7 +379,7 @@ namespace training
         std::printf("[aim] gy=%+7.2f gp=%+7.2f | pg=(%+5.2f,%+5.2f,%+5.2f) "
                     "pc=(%+5.2f,%+5.2f,%+5.2f) cam_ok=%d | "
                     "azim=%+6.2f elev=%+6.2f drop=%+5.2f off=%+5.1f | "
-                    "cmd=(%+7.2f,%+6.2f) shoot=%d\n",
+                    "cmd=(%+7.2f,%+6.2f) om=%+6.1f°/s shoot=%d\n",
                     g_gimbal_yaw * 180.0 / M_PI, g_gimbal_pitch * 180.0 / M_PI,
                     p.x(), p.y(), p.z(),
                     g_target_cam.x(), g_target_cam.y(), g_target_cam.z(),
@@ -383,53 +387,40 @@ namespace training
                     azim * 180.0 / M_PI, elev * 180.0 / M_PI, drop * 180.0 / M_PI,
                     training::g_pitch_offset * 180.0 / M_PI,
                     cmd.yaw * 180.0 / M_PI, cmd.pitch * 180.0 / M_PI,
+                    training::g_aim.traj_dbg_omega,
                     cmd.shoot ? 1 : 0);
         std::fflush(stdout);
       }
     }
 
-    // ---- 低通 + 限速：打断"追过头→更偏"的正反馈 ----
-    // 1) 一阶低通，抑制单帧测量抖动
-    // 2) 每帧允许的角度变化 ≤ max_rate·dt，避免一步甩到错误方向
+    // ==================== 改动 I1：参考轨迹生成器 ====================
+    // 替代原来的「一阶低通 + 分轴限速」。
+    //
+    // 原实现的问题：
+    //   · 低通 α 与限速是**两个串联的滞后**，叠在 P 控制已经存在的稳态误差上；
+    //   · 限速是"每帧最多动多少"，与云台真实能力（2.5 rad/s）脱节。
+    //
+    // 新实现：
+    //   · TrajGen 以 v_max 推进参考角 θ_ref（等价限速，但连续）；
+    //   · 下发 θ_ref + ω_ref·t_lead（速度前馈，抵消链路延迟）。
+    //   · 目标角用 traj_k_yaw（默认 1.0）全额修正——云台是"限速跟随、不过冲"，
+    //     所以不会重现 11-18 那次正反馈振荡（那次是坐标系符号错，已被 E1 修掉）。
     {
-      auto &prev_yaw = training::g_aim.lpf_prev_yaw;
-      auto &prev_pitch = training::g_aim.lpf_prev_pitch;
       auto &prev_t = training::g_aim.lpf_prev_t;
       auto &valid = training::g_aim.lpf_valid;
       auto &state_lock_frames = training::g_aim.state_lock_frames;
-
-      // 首次调用时用当前云台角作为起点，避免从 0 开始慢慢爬
-      if (!valid)
-      {
-        prev_yaw = g_gimbal_yaw;
-        prev_pitch = g_gimbal_pitch;
-      }
-
-      const double alpha = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
-      const double yaw_lp = prev_yaw + alpha * std::remainder(cmd.yaw - prev_yaw, 2.0 * M_PI);
-      const double pitch_lp = prev_pitch + alpha * (cmd.pitch - prev_pitch);
 
       double dt = 0.05;
       if (valid)
         dt = std::chrono::duration<double>(timestamp - prev_t).count();
       dt = std::clamp(dt, 0.005, 0.20);
 
-      // ---- 分轴限速 ----
-      // 俯仰：恒定低速（0.15 rad/s）。俯仰对噪声最敏感，一旦被带跑就会"抬头"丢目标。
-      // 偏航：静止/自旋用低档，平移用高档（平移时目标横向移动快，需要跟得上）。
-      const double yaw_rate = (training::g_motion == 1) // 1 = 平移
-                                  ? training::g_yaw_rate_high
-                                  : training::g_yaw_rate_low;
-      const double max_step_yaw = yaw_rate * dt;
-      const double max_step_pitch = training::g_pitch_max_rate * dt;
+      // 分轴最大角速度：沿用原有参数（偏航按运动状态分档，俯仰恒定低速）
+      const double vmax_yaw = (training::g_motion == 1) ? training::g_yaw_rate_high
+                                                        : training::g_yaw_rate_low;
+      const double vmax_pitch = training::g_pitch_max_rate;
 
-      const double dy = std::remainder(yaw_lp - prev_yaw, 2.0 * M_PI);
-      const double dp = pitch_lp - prev_pitch;
-
-      cmd.yaw = std::remainder(prev_yaw + std::clamp(dy, -max_step_yaw, max_step_yaw),
-                               2.0 * M_PI);
-
-      // 静止靶锁定后冻结俯仰：|elev| 连续很小 ⇒ 认为已对准，不再修正俯仰
+      // 俯仰冻结（静止靶锁定后不再修正）——逻辑与原版一致
       if (training::g_motion == 0 && std::abs(elev) < 0.5 * M_PI / 180.0)
       {
         if (++state_lock_frames >= 10)
@@ -441,13 +432,46 @@ namespace training
         training::g_pitch_locked = false;
       }
 
-      if (training::g_pitch_locked)
-        cmd.pitch = prev_pitch; // 冻结
-      else
-        cmd.pitch = prev_pitch + std::clamp(dp, -max_step_pitch, max_step_pitch);
+      const double yaw_ref = cmd.yaw;
+      const double pitch_ref = training::g_pitch_locked
+                                   ? traj_pitch.theta  // 冻结：目标就是当前参考
+                                   : cmd.pitch;
 
-      prev_yaw = cmd.yaw;
-      prev_pitch = cmd.pitch;
+      if (training::g_tune.traj_enable)
+      {
+        traj_yaw.step(yaw_ref, dt, vmax_yaw, /*wrap=*/true);
+        traj_pitch.step(pitch_ref, dt, vmax_pitch, /*wrap=*/false);
+
+        const double lead = training::g_tune.traj_lead_s;
+        cmd.yaw = std::remainder(traj_yaw.command(lead), 2.0 * M_PI);
+        cmd.pitch = std::clamp(traj_pitch.command(lead), -kPitchLimit, kPitchLimit);
+
+        // 打点：参考角与参考角速度（deg / deg_per_s）
+        training::g_aim.traj_dbg_yaw = traj_yaw.command(lead) * 180.0 / M_PI;
+        training::g_aim.traj_dbg_omega = traj_yaw.omega * 180.0 / M_PI;
+        training::g_aim.traj_dbg_lead = lead * 180.0 / M_PI * 0.0; // 占位，见 [aim]
+      }
+      else
+      {
+        // 回退路径：原来的 LPF + 分轴限速
+        const double alpha = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
+        const double yaw_lp =
+            training::g_aim.lpf_prev_yaw + alpha * std::remainder(cmd.yaw - training::g_aim.lpf_prev_yaw, 2.0 * M_PI);
+        const double pitch_lp =
+            training::g_aim.lpf_prev_pitch + alpha * (cmd.pitch - training::g_aim.lpf_prev_pitch);
+        const double dy = std::remainder(yaw_lp - training::g_aim.lpf_prev_yaw, 2.0 * M_PI);
+        const double dp = pitch_lp - training::g_aim.lpf_prev_pitch;
+        cmd.yaw = std::remainder(training::g_aim.lpf_prev_yaw +
+                                     std::clamp(dy, -vmax_yaw * dt, vmax_yaw * dt),
+                                 2.0 * M_PI);
+        cmd.pitch = training::g_pitch_locked
+                        ? training::g_aim.lpf_prev_pitch
+                        : training::g_aim.lpf_prev_pitch +
+                              std::clamp(dp, -vmax_pitch * dt, vmax_pitch * dt);
+      }
+
+      training::g_aim.lpf_prev_yaw = cmd.yaw;
+      training::g_aim.lpf_prev_pitch = cmd.pitch;
       prev_t = timestamp;
       valid = true;
     }
