@@ -33,6 +33,9 @@ namespace training
   // 来源：lesson02 订阅的 vision_recv_data 里的 yaw / pitch / roll。
   inline double g_gimbal_yaw{0.0};
   inline double g_gimbal_pitch{0.0};
+  // 改动 J1：云台角速度（rad/s），由反馈角差分一阶低通得到，用于 HUD 与诊断
+  inline double g_gimbal_yaw_rate{0.0};
+  inline double g_gimbal_pitch_rate{0.0};
 
   // 云台系 -> 世界系 的固定偏置角（rad）。
   // vision_recv_data 里的 yaw 与真实世界朝向差这个角度；

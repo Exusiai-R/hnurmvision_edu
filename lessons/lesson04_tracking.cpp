@@ -189,7 +189,7 @@ namespace training
       return true;
     }
     // 相机系 -> 云台系 -> 世界系
-    // 云台系 -> 世界系（模式可选，见 training::g_g2w_mode）
+    // 云台系 → 世界系（模式可选，见 training::g_g2w_mode）
     Eigen::Matrix3d r_gimbal_to_world(const Eigen::Quaterniond &imu_q)
     {
       const Eigen::Matrix3d R = imu_q.toRotationMatrix();
@@ -380,7 +380,7 @@ namespace training
         {
           // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
           if (training::dbg::sel)
-            std::printf("[sel] 换板 %d -> %d（连续 %d 帧，累计丢失 %d 帧）\n",
+            std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
                       state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
@@ -431,7 +431,7 @@ namespace training
 
     // 门 2b：时间维度——距离不能突然跳变。
     // 实测（2026-11-16）：选板偶尔挑到 4~5.4 m 的远处目标（正常 2.7 m），
-    // 它的 z 更高（2.9 m vs 1.9 m），一帧就把垂直估计拽上去 -> 上下抖动。
+    // 它的 z 更高（2.9 m vs 1.9 m），一帧就把垂直估计拽上去 → 上下抖动。
     {
       const double d_now = p_cam.norm();
       const bool jump =
@@ -589,28 +589,52 @@ namespace training
     state.spin_rate = 0.0;
 
     // ================= 整车运动状态判定 =================
-    //   静止：|v| < kStaticSpeed          -> KalmanCV
-    //   平移：其余                        -> KalmanCV（匀速直线是 CV 的精确模型）
+    //   静止：|v| < kStaticSpeed          → KalmanCV
+    //   平移：其余                        → KalmanCV（匀速直线是 CV 的精确模型）
     //   自旋：|ω| > kSpinOmega（当前关闭）→ CTRV + 圆周模型
     // 用"连续 kMotionVotes 帧一致才切换"做迟滞，避免抖动。
     {
       const double speed = state.velocity.norm();
-      // ω 只用 CTRV 的（ekf_spin 已移除；此前即便开启，
-      // 平移靶上它也会被毛刺带到 ±12）
-      // 改动 G1：ekf_spin 移除后，"自旋"态不再由 ω 判定（ω 只来自 CTRV，不可信）。
-      // 旋转靶的整车观测将在后续补丁里以 circle_fit 的方式重新引入。
-      TrackingState::Motion want = TrackingState::Motion::kMoving;
-      if (speed < kStaticSpeed)
-        want = TrackingState::Motion::kStatic;
+      // 改动 J2：速度先做一阶平滑。CV 的速度噪声 ±0.3 m/s，
+      // 直接在阈值上比大小会让状态帧帧翻转（实测 HUD 的 mot 一直在 S/M 之间跳）。
+      state.speed_ema = (state.motion_t.time_since_epoch().count() == 0)
+                            ? speed
+                            : 0.85 * state.speed_ema + 0.15 * speed;
+      const double s = state.speed_ema;
+
+      // 改动 J2：**真正的迟滞**。
+      // 原实现只有一个阈值 kStaticSpeed=0.40，speed 在它附近抖就来回切；
+      // 而 g_motion 直接决定 lesson05 的限速档（0.30 vs 1.00 rad/s）与俯仰冻结，
+      // 所以每次切换都会让云台行为突变 —— 表现为"mot 不断切换 + 抖动"。
+      TrackingState::Motion want = state.motion;
+      if (state.motion == TrackingState::Motion::kStatic)
+      {
+        if (s > kStaticEnter)
+          want = TrackingState::Motion::kMoving;
+      }
+      else
+      {
+        if (s < kStaticExit)
+          want = TrackingState::Motion::kStatic;
+      }
+
+      // 最小驻留：两次切换至少间隔 kMotionDwellS，避免边缘处高频翻转
+      const auto now_tp = std::chrono::steady_clock::now();
+      const bool dwell_ok =
+          state.motion_t.time_since_epoch().count() == 0 ||
+          std::chrono::duration<double>(now_tp - state.motion_t).count() >= kMotionDwellS;
 
       if (want == state.motion)
       {
         state.motion_votes = 0;
       }
-      else if (++state.motion_votes >= kMotionVotes)
+      else if (++state.motion_votes >= kMotionVotes && dwell_ok)
       {
+        state.motion_t = now_tp;
         state.motion = want;
         state.motion_votes = 0;
+        if (state.motion_t.time_since_epoch().count() == 0)
+          state.motion_t = std::chrono::steady_clock::now();
         // 静止靶用 CV 滤波器的输出；其余用 CTRV
         if (want == TrackingState::Motion::kStatic)
         {
@@ -787,7 +811,7 @@ namespace training
     }
 
     // ---- 弹道解算（北工大《弹道解算及云台角度求解算法》）----
-    // 目标世界状态转到云台系 -> Newton 解 (yaw, pitch, τ) -> 输出击打点
+    // 目标世界状态转到云台系 → Newton 解 (yaw, pitch, τ) → 输出击打点
     {
       ProjectileParams pp;
       pp.v0 = 25.0; // 先用仿真默认弹速

@@ -26,7 +26,10 @@ namespace training
     constexpr int kTempLostMax{10};
     constexpr double kMaxReprojPx{3.0};
     constexpr double kQAccel{0.30};
-    constexpr double kStaticSpeed{0.15};
+    constexpr double kStaticSpeed{0.40};   // 旧单一阈值（保留参考）
+    constexpr double kStaticEnter{0.55};   // 改动 J2：S → M 进入阈值（m/s）
+    constexpr double kStaticExit{0.25};    // 改动 J2：M → S 退出阈值（低于进入 = 迟滞）
+    constexpr double kMotionDwellS{0.40};  // 改动 J2：两次切换最小间隔（s）
     constexpr int kMotionVotes{8};
     constexpr double kRPosInit{0.08};
     constexpr double kQAccelZ{0.02};

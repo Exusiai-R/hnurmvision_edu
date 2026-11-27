@@ -868,6 +868,31 @@ int main(int argc, char **argv)
           training::g_gimbal_pitch = std::asin(std::clamp(R(2, 0), -1.0, 1.0));
         }
 
+        // 改动 J1：云台角速度（°/s）——由反馈角差分 + 一阶低通
+        // 用途：HUD 显示 + 判断"指令在转但反馈没跟上"（滞后）还是"反馈自己在抖"
+        {
+          static double prev_yaw{0.0}, prev_pitch{0.0};
+          static training::TimePoint prev_t{};
+          static bool has_prev{false};
+          const auto now_tp = std::chrono::steady_clock::now();
+          if (has_prev)
+          {
+            const double dt = std::chrono::duration<double>(now_tp - prev_t).count();
+            if (dt > 1e-4 && dt < 0.5)
+            {
+              const double wy =
+                  std::remainder(training::g_gimbal_yaw - prev_yaw, 2.0 * M_PI) / dt;
+              const double wp = (training::g_gimbal_pitch - prev_pitch) / dt;
+              training::g_gimbal_yaw_rate = 0.8 * training::g_gimbal_yaw_rate + 0.2 * wy;
+              training::g_gimbal_pitch_rate = 0.8 * training::g_gimbal_pitch_rate + 0.2 * wp;
+            }
+          }
+          prev_yaw = training::g_gimbal_yaw;
+          prev_pitch = training::g_gimbal_pitch;
+          prev_t = now_tp;
+          has_prev = true;
+        }
+
         // 标定打印：目标在云台系/世界系的方位，以及解算出来的瞄准角
         {
           static int calib_n = 0;
@@ -1035,10 +1060,12 @@ int main(int argc, char **argv)
                       detections.size(), last_ms, roi_txt, refine_name(refine_mode),
                       training::g_ballistics_drag ? "on" : "off");
         char hud2[128];
-        std::snprintf(hud2, sizeof(hud2), "n:%dms  poff:%+.1f  mot:%s",
+        std::snprintf(hud2, sizeof(hud2), "n:%dms  poff:%+.1f  mot:%s  gy%+.0f gp%+.0f°/s",
                       static_cast<int>(training::g_pred_lead_s * 1000.0 + 0.5),
                       training::g_pitch_offset * 180.0 / M_PI,
-                      training::g_motion == 0 ? "S" : (training::g_motion == 1 ? "M" : "R"));
+                      training::g_motion == 0 ? "S" : (training::g_motion == 1 ? "M" : "R"),
+                      training::g_gimbal_yaw_rate * 180.0 / M_PI,
+                      training::g_gimbal_pitch_rate * 180.0 / M_PI);
         cv::putText(canvas, hud1, cv::Point(10, 22), cv::FONT_HERSHEY_SIMPLEX, 0.55,
                     hud_col, 1);
         cv::putText(canvas, hud2, cv::Point(10, 44), cv::FONT_HERSHEY_SIMPLEX, 0.55,

@@ -35,6 +35,8 @@ namespace training
     };
     Motion motion = Motion::kStatic;
     int motion_votes{0};      // 状态切换的连续票数（迟滞用）
+    double speed_ema{0.0};    // 改动 J2：速度估计的一阶平滑（运动判别用）
+    TimePoint motion_t{};     // 改动 J2：上次运动状态切换的时刻（最小驻留）
     int pitch_lock_frames{0}; // 静止靶俯仰锁定计数
 
     Phase phase = Phase::kLost;
