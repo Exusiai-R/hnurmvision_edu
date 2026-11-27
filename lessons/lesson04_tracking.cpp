@@ -597,9 +597,18 @@ namespace training
       const double speed = state.velocity.norm();
       // 改动 J2：速度先做一阶平滑。CV 的速度噪声 ±0.3 m/s，
       // 直接在阈值上比大小会让状态帧帧翻转（实测 HUD 的 mot 一直在 S/M 之间跳）。
-      state.speed_ema = (state.motion_t.time_since_epoch().count() == 0)
-                            ? speed
-                            : 0.85 * state.speed_ema + 0.15 * speed;
+      // 改动 M2：原实现用 `motion_t == 0` 判断"首次"，而 motion_t 只在
+      // **第一次切换状态**时才被赋值 ⇒ 只要一直没切过，这里每帧都把
+      // speed_ema 重置成原始 speed，平滑完全没生效。
+      if (!state.speed_init)
+      {
+        state.speed_ema = speed;
+        state.speed_init = true;
+      }
+      else
+      {
+        state.speed_ema = 0.85 * state.speed_ema + 0.15 * speed;
+      }
       const double s = state.speed_ema;
 
       // 改动 J2：**真正的迟滞**。

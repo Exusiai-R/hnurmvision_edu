@@ -26,9 +26,13 @@ namespace training
     constexpr int kTempLostMax{10};
     constexpr double kMaxReprojPx{3.0};
     constexpr double kQAccel{0.30};
-    constexpr double kStaticSpeed{0.40};   // 旧单一阈值（保留参考）
-    constexpr double kStaticEnter{0.55};   // 改动 J2：S → M 进入阈值（m/s）
-    constexpr double kStaticExit{0.25};    // 改动 J2：M → S 退出阈值（低于进入 = 迟滞）
+    // 改动 M1：阈值语义回到"最好版本"（2168f8f / 0c015af 都是 0.15）。
+    // 改动 J2 把进入阈值抬到 0.55，于是绝大部分时间停在 S 档
+    //（偏航限速 0.30 rad/s = 17°/s），而平移靶峰值需求 15°/s ⇒ 跟不上，err 132→159。
+    // 现在：>0.15 进 M（快档 1.00），<0.08 才回 S（迟滞仍然保留）。
+    constexpr double kStaticSpeed{0.15};   // 兼容旧名（= kStaticEnter）
+    constexpr double kStaticEnter{0.15};   // 改动 M1：S → M 进入阈值（m/s）
+    constexpr double kStaticExit{0.08};    // 改动 M1：M → S 退出阈值（m/s）
     constexpr double kMotionDwellS{0.40};  // 改动 J2：两次切换最小间隔（s）
     constexpr int kMotionVotes{8};
     constexpr double kRPosInit{0.08};
@@ -58,7 +62,7 @@ namespace training
   struct Tunables
   {
     // ---- 改动 I1：参考轨迹生成器 ----
-    double traj_lead_s{0.030};      // s，速度前馈的提前时间（144229 实测：0.055 太大）
+    double traj_lead_s{0.0};      // s，速度前馈的提前时间（144229 实测：0.055 太大）
     double traj_acc_lim{0.0};       // 预留（仿真器云台无惯性，暂不使用）
     bool   traj_enable{true};       // 关掉即退回旧的 LPF + 分轴限速
     double traj_k_yaw{0.45};        // 方位目标角比例（144229 实测：1.0 会 bang-bang 振荡）
