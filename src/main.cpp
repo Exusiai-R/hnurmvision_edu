@@ -526,17 +526,24 @@ private:
   int count_{0};
 };
 
+// 改动 G4：所有日志门控集中在这里定义（声明见 include/debug_flags.hpp）
 namespace training::dbg
 {
-  bool io{true};          // [IO]   帧率/姿态、[read] nullopt、[Write]
-  bool det{false};        // [det]  每帧检测耗时、模型/模板加载
+  bool init{true};        // [init] 启动配置
+  bool io{true};          // [IO] / [read] / [Write]
+  bool det{false};        // [det] 检测耗时、模型/模板加载
   bool rune{true};        // [rune] 圆心 r/w、模板分数
-  bool gui{true};         // [gui]  按键切换提示
-  bool cv_filter{false};  // 对比：同时运行匀速卡尔曼(CV)，画出品红色预测框
-  bool demo_write{false}; // 演示：无视算法输出，向云台发出按正弦函数运动的指令
-  bool truth{true};       // 返回仿真器数据
-  bool pred_log{true};    // 输出预测值 & 真实值日志（依赖 truth）
-  bool aim{true};         // [aim] 第五讲云台角/偏差/指令打点（每 15 帧）
+  bool gui{false};        // [gui] 按键切换提示（默认关，按键时不需要刷屏）
+  bool aim{true};         // [aim] 云台角/偏差/指令（每 15 帧）
+  bool trace{true};       // [trace] 抖动诊断
+  bool sel{true};         // [sel] 选板事件
+  bool calib{true};       // [calib] 标定与真值比对
+  bool drop{false};       // [drop] 弹道补偿拆解
+  bool truth{true};       // 真值
+  bool tf{false};         // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
+  bool pred_log{true};    // 预测/检测日志
+  bool cv_filter{false};  // 实验：CV 对比
+  bool demo_write{false}; // 实验：正弦指令
 } // namespace training::dbg
 
 int main(int argc, char **argv)
@@ -547,7 +554,8 @@ int main(int argc, char **argv)
   if (const char *e = std::getenv("BALLISTIC_DRAG"); e != nullptr && e[0] == '1')
   {
     training::g_ballistics_drag = true;
-    std::printf("[init] 空气阻力已通过 BALLISTIC_DRAG=1 打开\n");
+    if (training::dbg::init)
+      std::printf("[init] 空气阻力已通过 BALLISTIC_DRAG=1 打开\n");
   }
 
   const auto config = training::load_config(argc > 1 ? argv[1] : "configs/simulation.yaml");
@@ -596,7 +604,8 @@ int main(int argc, char **argv)
           << (training::g_ballistics_drag ? "on" : "off") << '\n';
       ofs.flush();
     }
-    std::printf("[init] 默认配置: ROI=off, refine=subpix, drag=%s\n",
+    if (training::dbg::init)
+      std::printf("[init] 默认配置: ROI=off, refine=subpix, drag=%s\n",
                 training::g_ballistics_drag ? "on" : "off");
     std::fflush(stdout);
   }
@@ -691,7 +700,8 @@ int main(int argc, char **argv)
           double var = 0.0;
           for (const auto &p : recent) var += (p - mean).squaredNorm();
           const double sd = std::sqrt(var / static_cast<double>(recent.size()));
-          std::printf("[tf] mode=%d  p_world=(%+.2f,%+.2f,%+.2f)  std=%.0f mm\n",
+          if (training::dbg::tf)
+            std::printf("[tf] mode=%d  p_world=(%+.2f,%+.2f,%+.2f)  std=%.0f mm\n",
                       training::g_g2w_mode, mean.x(), mean.y(), mean.z(), sd * 1000.0);
           std::fflush(stdout);
         }
@@ -865,7 +875,8 @@ int main(int argc, char **argv)
           {
             const Eigen::Matrix3d R = r_gimbal_to_world(input->imu_q);
             const Eigen::Vector3d pg = R.transpose() * target->position;
-            std::printf("[calib] off=%.0f°  p_gimbal=(%+.2f,%+.2f,%+.2f) "
+            if (training::dbg::calib)
+              std::printf("[calib] off=%.0f°  p_gimbal=(%+.2f,%+.2f,%+.2f) "
                         "p_world=(%+.2f,%+.2f,%+.2f)  yaw_g=%+.1f° yaw_w=%+.1f°\n",
                         training::g_gimbal_yaw_offset * 180.0 / M_PI,
                         pg.x(), pg.y(), pg.z(),

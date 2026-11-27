@@ -73,10 +73,14 @@ namespace training::io
         cv::cvtColor(out, out, code); // 原地转换节约一次分配
       return !out.empty();
     }
+    // 改动 G3：原先是函数级 static，现在放文件作用域（可见、可 reset）
+    TimePoint g_log_next{};
+    uint8_t g_last_write_state{255};
+
     // read() 返回 nullopt 时的限流日志
     void log_nullopt(const char *why)
     {
-      static auto next = Clock::now();
+      auto &next = g_log_next;
       const auto now = Clock::now();
       if (now < next)
         return;
@@ -347,8 +351,8 @@ namespace training::io
 
     send_pub_->publish(msg);
 
-    // 演示用
-    static uint8_t last_state = 255;
+    // 演示用（改动 G3：原 static 提到文件作用域）
+    auto &last_state = g_last_write_state;
     if (msg.target_state.data != last_state)
     {
       last_state = msg.target_state.data;

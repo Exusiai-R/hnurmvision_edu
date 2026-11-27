@@ -1,5 +1,6 @@
 #include "lessons.hpp"
 
+#include "aim_state.hpp"
 #include "ballistics.hpp"
 #include "debug_flags.hpp"
 
@@ -75,9 +76,10 @@ namespace training
     // IO 层在 control=false 时会下发 yaw=0/pitch=0，等于命令云台立刻回正。
     // 于是"有解→无解→有解"会让云台在目标角和 0° 之间来回猛甩（实测就是抬头+抖动）。
     // 因此本帧解不出时**不放弃控制**，而是沿用上一次的指令。
-    static Command last_cmd;
-    static bool has_last = false;
-    static training::TimePoint last_ok_t{};
+    // 改动 G3：跨帧状态收进 training::g_aim（原先是函数级 static）
+    auto &last_cmd = training::g_aim.last_cmd;
+    auto &has_last = training::g_aim.has_last;
+    auto &last_ok_t = training::g_aim.last_ok_t;
 
     const auto hold_last = [&]() -> Command
     {
@@ -193,9 +195,12 @@ namespace training
     //       同时记录"对准时的 gp"，作为零位参考。
     if (training::g_calib)
     {
-      static int step = 0;
-      static training::TimePoint t_step{};
-      static double gp0 = 0, elev0 = 0, gp_at = 0, elev_at = 0;
+      auto &step = training::g_aim.calib_step;
+      auto &t_step = training::g_aim.calib_t;
+      auto &gp0 = training::g_aim.calib_gp0;
+      auto &elev0 = training::g_aim.calib_elev0;
+      auto &gp_at = training::g_aim.calib_gp_at;
+      auto &elev_at = training::g_aim.calib_elev_at;
       const auto now_tp = std::chrono::steady_clock::now();
       const double el = std::chrono::duration<double>(now_tp - t_step).count();
 
@@ -322,13 +327,13 @@ namespace training
     //            ← 真值是 0（平移靶不上下动）。>50 mm 说明 vz 在乱飞。
     //   vz       滤波器输出的 z 速度（m/s）
     //   dp       俯仰指令的帧间差分（°/帧）
-    if (training::g_aim_trace)
+    if (training::dbg::trace)
     {
-      static int n = 0;
-      static double prev_elev = 0.0;
-      static training::TimePoint prev_t{};
-      static bool has_prev = false;
-      static double prev_pitch_cmd = 0.0;
+      auto &n = training::g_aim.trace_n;
+      auto &prev_elev = training::g_aim.trace_prev_elev;
+      auto &prev_t = training::g_aim.trace_prev_t;
+      auto &has_prev = training::g_aim.trace_has_prev;
+      auto &prev_pitch_cmd = training::g_aim.trace_prev_pitch_cmd;
 
       const double dz_pred = (sol.ok && sol.hit.allFinite())
                                  ? (sol.hit.z() - p.z()) * 1000.0
@@ -342,7 +347,7 @@ namespace training
                        0.005, 0.50);
         const double d_elev =
             (elev - prev_elev) * 180.0 / M_PI / dts;
-        if (++n % std::max(1, training::g_aim_trace_every) == 0)
+        if (++n % std::max(1, training::g_tune.aim_trace_every) == 0)
         {
           std::printf("[trace] elev=%+6.2f°  d_elev=%+7.1f°/s  "
                       "dz_pred=%+6.1f mm  vz=%+5.2f→%+5.2f  dp=%+5.2f°/帧  "
@@ -387,11 +392,11 @@ namespace training
     // 1) 一阶低通，抑制单帧测量抖动
     // 2) 每帧允许的角度变化 ≤ max_rate·dt，避免一步甩到错误方向
     {
-      static double prev_yaw = 0.0;
-      static double prev_pitch = 0.0;
-      static training::TimePoint prev_t{};
-      static bool valid = false;
-      static int state_lock_frames = 0;
+      auto &prev_yaw = training::g_aim.lpf_prev_yaw;
+      auto &prev_pitch = training::g_aim.lpf_prev_pitch;
+      auto &prev_t = training::g_aim.lpf_prev_t;
+      auto &valid = training::g_aim.lpf_valid;
+      auto &state_lock_frames = training::g_aim.state_lock_frames;
 
       // 首次调用时用当前云台角作为起点，避免从 0 开始慢慢爬
       if (!valid)
@@ -450,9 +455,10 @@ namespace training
     // 开火期间"锁角"：命中瞬间靶车会短暂消失/换板，若继续追会让云台狂抖。
     // shoot 后 kHoldAfterFire 秒内保持上一帧指令，不更新。
     {
-      static training::TimePoint hold_until{};
-      static double hold_yaw = 0.0, hold_pitch = 0.0;
-      static bool holding = false;
+      auto &hold_until = training::g_aim.hold_until;
+      auto &hold_yaw = training::g_aim.hold_yaw;
+      auto &hold_pitch = training::g_aim.hold_pitch;
+      auto &holding = training::g_aim.holding;
 
       const auto now_tp = std::chrono::steady_clock::now();
       if (holding && now_tp < hold_until)

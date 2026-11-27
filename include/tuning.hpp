@@ -1,0 +1,87 @@
+#pragma once
+// ==================== 统一参数表（改动 G2）====================
+// 背景：仓库曾有 **68 个可调参数**散在两个文件里
+//   · lesson04 匿名 namespace 的 29 个 `constexpr`
+//   · ballistics.hpp 的 32 个 `inline g_*` 全局
+// 后果是"改一个行为要翻两个文件"，而且出现过 `frontality()` 恒等于 1.0
+// 这种"参数在但没生效"没人发现的问题。
+//
+// 本文件把两类参数收进来：
+//   · `training::tune`  —— 编译期常量（原 lesson04 的 constexpr）
+//   · `training::g_tune` —— 运行时可改（原 ballistics 的 g_*）
+// 老代码不用改：ballistics.hpp 与 lesson04 都通过别名继续使用旧名字。
+
+#include <Eigen/Dense>
+#include <cmath>
+
+namespace training
+{
+  // ---------- 编译期常量（原 lesson04 匿名 namespace）----------
+  namespace tune
+  {
+    constexpr double kLargeW{0.225};
+    constexpr double kSmallW{0.135};
+    constexpr double kArmorH{0.125};
+    constexpr int kDetectFrames{5};
+    constexpr int kTempLostMax{10};
+    constexpr double kMaxReprojPx{3.0};
+    constexpr double kQAccel{0.30};
+    constexpr double kStaticSpeed{0.15};
+    constexpr int kMotionVotes{8};
+    constexpr double kRPosInit{0.08};
+    constexpr double kQAccelZ{0.02};
+    constexpr double kQTheta{0.05};
+    constexpr double kQOmega{0.40};
+    constexpr double kPredMaxShift{0.80};
+    constexpr float kMinBoxPx{40.0F};
+    constexpr double kSwitchDeadZone{0.17};
+    constexpr double kSelPosWeight{0.45};
+    constexpr double kLockGateBox{2.5};
+    constexpr double kCandSameBox{0.5};
+    constexpr int kSwitchConfirmFrames{3};
+    constexpr double kDistRatioMax{1.8};
+    constexpr double kDistRatioMin{0.55};
+    constexpr double kDistJumpRatio{1.35};
+    constexpr int kDistRejectMax{12};
+    constexpr double kCornerNoisePx{3.0};
+    constexpr double kSigLatMin{0.002};
+    constexpr double kSigLatMax{0.05};
+    constexpr double kSigDepMin{0.01};
+    constexpr double kSigDepMax{0.60};
+    constexpr float kLatencyS{0.040F};
+  } // namespace tune
+
+  // ---------- 运行时可改参数（原 ballistics.hpp）----------
+  struct Tunables
+  {
+    double pred_lead_s{0.25};
+    double pitch_max_rate{0.15};
+    double yaw_rate_low{0.30};
+    double yaw_rate_high{1.00};
+    double gimbal_lpf{0.25};
+    double pitch_offset{-1.25 * M_PI / 180.0};
+    double yaw_offset{0.0};
+    int g2w_mode{1};
+    bool aim_use_filtered{true};
+    bool aim_trace{true};
+    int aim_trace_every{10};
+    bool aim_clamp_vz{true};
+    double aim_vz_limit{0.30};
+  };
+  inline Tunables g_tune;
+
+  // ---------- 兼容别名：让老代码一行都不用改 ----------
+  inline double &g_pred_lead_s = g_tune.pred_lead_s;
+  inline double &g_pitch_max_rate = g_tune.pitch_max_rate;
+  inline double &g_yaw_rate_low = g_tune.yaw_rate_low;
+  inline double &g_yaw_rate_high = g_tune.yaw_rate_high;
+  inline double &g_gimbal_lpf = g_tune.gimbal_lpf;
+  inline double &g_pitch_offset = g_tune.pitch_offset;
+  inline double &g_yaw_offset = g_tune.yaw_offset;
+  inline int &g_g2w_mode = g_tune.g2w_mode;
+  inline bool &g_aim_use_filtered = g_tune.aim_use_filtered;
+  inline bool &g_aim_trace = g_tune.aim_trace;
+  inline int &g_aim_trace_every = g_tune.aim_trace_every;
+  inline bool &g_aim_clamp_vz = g_tune.aim_clamp_vz;
+  inline double &g_aim_vz_limit = g_tune.aim_vz_limit;
+} // namespace training

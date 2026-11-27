@@ -14,6 +14,8 @@
 //   yaw   = atan2(y, x)
 //   pitch = atan2(z, sqrt(x²+y²))
 
+#include "tuning.hpp"
+
 #include <Eigen/Dense>
 
 #include <algorithm>
@@ -40,18 +42,13 @@ namespace training
 
   // 预测提前量 n（秒）。讲义要求 n 是变量、暂定 250 ms；
   // 运行时可用 n 键在 {0, 100, 250, 500} ms 之间切换，logged 到 gui_events.log。
-  inline double g_pred_lead_s{0.25};
 
   // ---- 云台限速：俯仰 / 偏航 分别设定 ----
   // 俯仰只有一档，低速（0.15 rad/s ≈ 8.6°/s）：俯仰方向对噪声最敏感，
   //   一旦被噪声带跑就会"抬头"并把目标挤出画面。
-  inline double g_pitch_max_rate{0.15};
   // 偏航两档：静止靶/小陀螺用低档，平移靶用高档（跟踪需要跟得上）
-  inline double g_yaw_rate_low{0.30};
-  inline double g_yaw_rate_high{1.00};
 
   // 角度一阶低通系数（0~1，越小越平滑但越滞后）
-  inline double g_gimbal_lpf{0.25};
 
   // pitch 的固定偏置（rad）：Command.pitch = θ + g_pitch_offset。
   // 讲义写的是 25°，但实测对不上，所以改成**连续可调**：
@@ -64,9 +61,7 @@ namespace training
   // 所以偏置保持 0，先用 u/i 微调。
   // 2026-11-17：实测定为 −1.25°（见 172001 那轮：off=0 时收敛在 28.40，
   // 每 −1° 偏置把枪口压低 1°，−1.2~−1.3 才落到靶心）
-  inline double g_pitch_offset{-1.25 * M_PI / 180.0};
   // yaw 的同类偏置（一般不用动，留作对准偏差微调）
-  inline double g_yaw_offset{0.0};
 
   // ---- 整车运动状态（由 lesson04 每帧判定，lesson05 用来选限速档位/冻结策略）----
   //   0 = 静止   1 = 平移   2 = 自旋
@@ -82,7 +77,6 @@ namespace training
   // 云台系->世界系 的换算模式（运行时用 k 键切换，用[静止靶时 p_world 的抖动最小]来挑）
   //   0: R(imu_q)            1: R(imu_q)^T
   //   2: Rz(+90°)·R(imu_q)   3: Rz(-90°)·R(imu_q)
-  inline int g_g2w_mode{1};
 
   // 目标在**相机系**下的位置（PnP 直接给出）。
   // 用它算"目标相对光轴的方位/俯仰偏差"，再叠加到云台当前角上，
@@ -110,7 +104,6 @@ namespace training
   //     true  -> g_target_gimbal = R_gimbal2world^T · state.position（滤波器输出）
   //     false -> g_target_gimbal = R_c2g · p_cam                  （原始 PnP，旧行为）
   //   两者都会写进 g_aim_pos_raw / g_aim_pos_filt，供打点对比。
-  inline bool g_aim_use_filtered{true};
 
   // 供打点：本帧两种候选位置（云台系），以及最终选用的那个
   inline Eigen::Vector3d g_aim_pos_raw{Eigen::Vector3d::Zero()};  // 原始 PnP
@@ -124,8 +117,6 @@ namespace training
   //   aim_z−pos_z（250 ms 外推把 z 推出去多少，mm） ← 判据：>50 mm 说明 vz 在乱飞
   //   vz（滤波器输出的 z 速度，m/s）
   //   pitch 指令的一阶差分（°/帧）
-  inline bool g_aim_trace{true};
-  inline int g_aim_trace_every{10};
 
   // ==================== 改动 C：纵向速度（vz）限幅 ====================
   // 依据（2026-11-23/24 两轮实测）：
@@ -139,8 +130,6 @@ namespace training
   //
   // 地面机器人竖直速度的物理上限远小于 0.3 m/s（跳起来也到不了），
   // 所以直接限幅即可：只砍 vz，横向速度（真值 0.785 m/s 峰值）不动。
-  inline bool g_aim_clamp_vz{true};
-  inline double g_aim_vz_limit{0.30}; // m/s
 
   // 供打点：限幅前 / 后的 vz
   inline double g_aim_vz_raw{0.0};

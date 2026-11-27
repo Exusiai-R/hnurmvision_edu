@@ -37,6 +37,19 @@ namespace training
 {
   namespace
   {
+    // ==================== 检测层跨帧状态（改动 G3）====================
+    // 原先是 6 处函数级 `static`（ORT 会话、模板、输入缓冲），
+    // 现在放在这里：可见、可打印、可在测试里 reset，语义不变（进程级单例）。
+    struct DetectorState
+    {
+      std::unique_ptr<Ort::Env> env;
+      std::unique_ptr<Ort::Session> sessions[2];
+      bool failed[2]{false, false};
+      std::vector<cv::Mat> tpls;
+      bool tpls_tried{false};
+      std::vector<float> input;
+    };
+    DetectorState g_det;
     using Clock = std::chrono::steady_clock;
 
     constexpr int kInput{640};
@@ -107,9 +120,10 @@ namespace training
     // Sessions
     Ort::Session *session_ptr(DetMode mode)
     {
-      static std::unique_ptr<Ort::Env> env;
-      static std::unique_ptr<Ort::Session> sessions[2];
-      static bool failed[2]{false, false};
+      // 改动 G3：原先是函数级 static，现在收进文件级 DetectorState（可见、可 reset）
+      auto &env = g_det.env;
+      auto &sessions = g_det.sessions;
+      auto &failed = g_det.failed;
 
       const int k = (mode == DetMode::kArmor) ? 0 : 1;
       if (!sessions[k] && !failed[k])
@@ -147,8 +161,8 @@ namespace training
     // ==== 能量机关平均模板 ====
     const std::vector<cv::Mat> &rune_templates()
     {
-      static std::vector<cv::Mat> tpls;
-      static bool tried = false;
+      auto &tpls = g_det.tpls;
+      auto &tried = g_det.tpls_tried;
       if (tpls.empty() && !tried)
       {
         tried = true;
@@ -296,7 +310,9 @@ namespace training
     int pad_x{0}, pad_y{0};
     const cv::Mat padded = letterbox(image, kInput, scale, pad_x, pad_y);
 
-    static std::vector<float> input(3 * kInput * kInput); // 复用缓冲区
+    auto &input = g_det.input; // 复用缓冲区（改动 G3：原 static）
+    if (input.empty())
+      input.resize(static_cast<std::size_t>(3 * kInput * kInput));
     const int plane = kInput * kInput;
     for (int y = 0; y < kInput; ++y)
     {

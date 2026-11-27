@@ -47,87 +47,32 @@ namespace training
 
   namespace
   {
+    // 改动 G2：参数已统一到 include/tuning.hpp（namespace training::tune）
+    using namespace training::tune;
     // 装甲板物理尺寸（m）
-    constexpr double kLargeW{0.225}; // 大板宽
-    constexpr double kSmallW{0.135}; // 小板宽
-    constexpr double kArmorH{0.125}; // 板高
-    constexpr int kDetectFrames{5};  // 连续命中5帧后进入 TRACKING
-    constexpr int kTempLostMax{10};  // 允许连续丢失10帧
-    constexpr double kMaxReprojPx{3.0};
     // 预测提前量 n 走 training::g_pred_lead_s（默认 0.25 s，可运行时切换）
 
     // ---------- 卡尔曼噪声参数 ----------
     // 关键：configure() 之前从未被调用，滤波器一直用默认 q_accel=8 m/s²，
     // 意味着每帧速度允许抖动 √(q·dt) ≈ 0.68 m/s，
     // 预测 250 ms 时被放大成 ±170 mm —— 这就是"静止靶也抖"的根因。
-    constexpr double kQAccel{0.30};   // 2026-11-17 复原：11-16 09:35 能跟住平移靶的版本用 0.30
     // ---- 整车运动状态判定的门限 ----
-    constexpr double kStaticSpeed{0.15};    // m/s，低于它认为静止
-    constexpr double kSpinOmegaDetect{1.0}; // rad/s，高于它认为自旋
-    constexpr int kMotionVotes{8};          // 连续 8 帧一致才切换状态
     // 自旋检测开关。当前**关闭**：CTRV 的 ω 在平移时会被噪声推到 ±12，
     // 一旦误判成自旋就又会用 CTRV 出预测（正是要修的那个 bug）。
     // 自旋任务重启时，应先实现"换板率"判据（相邻两帧位置跳 > 0.25 m 计一次），
     // 再打开这个开关。
-    constexpr bool kEnableSpinDetect{false};
-    constexpr double kRPosInit{0.08};       // 初始量测标准差 m（之后被 set_R 覆盖）
-    constexpr double kQAccelZ{0.02};        // 垂直加速度噪声（几乎为 0：地面机器人不做垂直机动）
-    constexpr double kQTheta{0.05};         // 航向抖动 rad
-    constexpr double kQOmega{0.40};         // 角加速度噪声 rad/s²（2.0 时 ω 被噪声带跑）
-
-    // 车体上的装甲板块数。参考同济 sp_vision_25 的 set_target()：
-    //   · 平衡步兵（大板 + 3/4/5 号）      r=0.2000, N=2
-    //   · 前哨站                          r=0.2765, N=3
-    //   · 基地                            r=0.3205, N=3
-    //   · 普通步兵/英雄/哨兵               r=0.2000, N=4
-    // 注意 N 真的不总是 4 —— 平衡步兵只有 2 块。
-    int armor_count(int class_id, bool large_armor)
-    {
-      if (large_armor && (class_id == 3 || class_id == 4 || class_id == 5))
-        return 2; // 平衡步兵
-      if (class_id == 0)
-        return 3; // 前哨站
-      return 4;
-    }
-
-    // 装甲环半径先验（m），数值取自同济 sp_vision_25 的实车配置：
-    //   普通车 0.20 / 前哨站 0.2765 / 基地 0.3205
-    // 用途：圆周 EKF 里 r 的初值。
-    double armor_ring_prior(int class_id)
-    {
-      // 数值来自同济 sp_vision_25 的实际配置（普通 0.2 / 前哨站 0.2765）
-      if (class_id == 0)
-        return 0.2765; // 前哨站
-      return 0.2000;   // 其余
-    }
-
     // 预测位移上限：速度估计有噪声时，0.25 s 外推会把误差放大成米级跳变
-    constexpr double kPredMaxShift{0.80};
 
     // ---------- 观测有效性门限 ----------
-    constexpr float kMinBoxPx{40.0F}; // 框宽下限：小于它解算不可信
     // 切板死区：新候选正面度必须比锁定板高这么多才切（0.17 ≈ 10°）
-    constexpr double kSwitchDeadZone{0.17};   // 旧死区（改动 D 后不再参与判定）
     // ---- 改动 D 的参数 ----
-    constexpr double kSelPosWeight{0.45};     // 打分里"离预测像素位置"的惩罚系数
-    constexpr double kLockGateBox{2.5};       // 锁定板的搜索半径（单位：框宽）
-    constexpr double kCandSameBox{0.5};       // 候选板的身份半径（单位：框宽）
-    constexpr int kSwitchConfirmFrames{3};    // 新板要连续胜出几帧才允许切换
     // 旋转 EKF：omega 超过它才认为是旋转靶；装甲板 yaw 的量测噪声
     // 整车观测（多板圆周 EKF）。打开后旋转段用它的预测；关闭则退回纯 CTRV。
-    constexpr bool kOnlineArmorNum{false}; // 板数在线判别（默认关：单板时不可辨识，易抖动）
     // 2026-11-17 复原：11-16 09:35 的版本是 false。
     // 打开后平移靶的 ω 会被毛刺带到 ±12（kMaxOmega 限幅），
     // radius_trusted() 又偶发放行 ⇒ predict_future 按圆周外推 ⇒ 预测直接飞掉。
-    constexpr bool kEnableSpinEkf{false};
-    constexpr double kSpinOmegaThresh{1.0}; // rad/s
-    constexpr double kAngleSigma{0.20};     // rad
-    constexpr double kDistRatioMax{1.8};    // PnP 距离 / 单目距离 上限
-    constexpr double kDistRatioMin{0.55};   // 下限
     // 时间维度的距离比：超过它认为换了个物体（不是同一块板）
-    constexpr double kDistJumpRatio{1.35};
     // 连续被门 2b 拒绝多少帧后强制重新同步（防止 EMA 陈旧导致永久锁死）
-    constexpr int kDistRejectMax{12};
 
     // 噪声量测模型（距离自适应）
     // 由针孔几何推出：
@@ -137,11 +82,6 @@ namespace training
     //   横向 σ_lat = Z·σ_px/fx        （∝ Z）
     //   深度 σ_dep = Z²·σ_px/(fx·W)   （∝ Z²，且与板宽 W 成反比）
     // 2 m、小板(135 mm)、σ_px=3 px：σ_lat≈4.6 mm，σ_dep≈82 mm（实测 80 mm）
-    constexpr double kCornerNoisePx{3.0};   // 2026-11-17 复原（与 kQAccel 成对）
-    constexpr double kSigLatMin{0.002};
-    constexpr double kSigLatMax{0.05};
-    constexpr double kSigDepMin{0.01};
-    constexpr double kSigDepMax{0.60};
 
     // 用二维框宽估测距离（针孔模型，不需要 PnP）：
     //   像素宽 w = fx * W / Z  ->  Z ≈ fx * W / w
@@ -179,36 +119,6 @@ namespace training
     {
       return (c[0] + c[1] + c[2] + c[3]) * 0.25F;
     }
-
-    // 装甲板法向在世界系下的 yaw（rad），并消去 PI 的符号模糊。
-    //
-    // 装甲板是左右对称的，PnP 给出的法向可以整体翻 180 度而不改变重投影，
-    // 直接把 atan2 结果喂进滤波器会让 theta 来回跳 pi，omega 被带飞。
-    // 真实装甲板的法向一定**朝外**（背离车体中心），用它来定符号：
-    //   令 r_hat = (p - C)/|p - C|，若 n·r_hat < 0 则取 -n。
-    double armor_yaw_world(const cv::Vec3d &rvec, const CameraCalibration &cal,
-                           const Eigen::Quaterniond &imu_q,
-                           const Eigen::Vector3d &center,
-                           const Eigen::Vector3d &p_world)
-    {
-      cv::Mat R;
-      cv::Rodrigues(rvec, R);
-      const Eigen::Matrix3d Rc2g =
-          (cal.camera_to_gimbal.rows() == 3 && cal.camera_to_gimbal.cols() == 3)
-              ? cal.camera_to_gimbal
-              : Eigen::Matrix3d::Identity();
-      Eigen::Vector3d n(R.at<double>(0, 2), R.at<double>(1, 2), R.at<double>(2, 2));
-      Eigen::Vector3d nw = imu_q.toRotationMatrix() * Rc2g * n;
-      nw.z() = 0.0; // 只用水平分量算 yaw
-
-      const Eigen::Vector3d radial(p_world.x() - center.x(),
-                                   p_world.y() - center.y(), 0.0);
-      if (nw.norm() > 1e-6 && radial.norm() > 1e-6 && nw.dot(radial) < 0.0)
-        nw = -nw; // 翻到朝外的那一侧
-
-      return std::atan2(nw.y(), nw.x());
-    }
-
     // 装甲板 4 角（板中心为原点，z=0），顺序与 Detection::corners 一致：
     // 左上、右上、右下、左下
     std::vector<cv::Point3f> object_points(bool large)
@@ -469,7 +379,8 @@ namespace training
         if (state.cand_frames >= kSwitchConfirmFrames)
         {
           // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
-          std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
+          if (training::dbg::sel)
+            std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
                       state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
@@ -506,7 +417,7 @@ namespace training
       state.px_velocity = 0.7F * state.px_velocity + 0.3F * v_now;
     }
 
-    // 注：半径先验现在由 spin_ekf 自己设置（见旋转段 set_prior_radius），
+    // 注：半径先验原本由 spin_ekf 设置；改动 G1 移除 ekf_spin 后此注释仅作历史记录，
     // 旧的 SpinModel 已不再参与主链路，这里不再调用它的接口。
 
     // 2. PnP解算
@@ -684,14 +595,12 @@ namespace training
     // 用"连续 kMotionVotes 帧一致才切换"做迟滞，避免抖动。
     {
       const double speed = state.velocity.norm();
-      // ω 只用 CTRV 的（spin_ekf 关闭时它的 ω 不可信；即便开启，
+      // ω 只用 CTRV 的（ekf_spin 已移除；此前即便开启，
       // 平移靶上它也会被毛刺带到 ±12）
-      const double omega = std::abs(state.ekf.turn_rate());
-
+      // 改动 G1：ekf_spin 移除后，"自旋"态不再由 ω 判定（ω 只来自 CTRV，不可信）。
+      // 旋转靶的整车观测将在后续补丁里以 circle_fit 的方式重新引入。
       TrackingState::Motion want = TrackingState::Motion::kMoving;
-      if (kEnableSpinDetect && omega > kSpinOmegaDetect)
-        want = TrackingState::Motion::kSpinning;
-      else if (speed < kStaticSpeed)
+      if (speed < kStaticSpeed)
         want = TrackingState::Motion::kStatic;
 
       if (want == state.motion)
@@ -774,60 +683,13 @@ namespace training
     //   仅 CTRV        ：87~177 mm   ← 最好
     //   + 旋转 EKF     ：672~845 mm  ← 更差
     // 所以统一用 CTRV 出预测；旋转 EKF 代码保留，改开关即可对比。
-    if (kEnableSpinEkf)
-    {
-      // 整车观测：把当帧**所有**可见板都做一次 PnP，一起喂给圆周 EKF。
-      // 一块板转走/换板时，另一块仍在约束车的中心/转速，跳变被吸收。
-      if (!state.spin_ekf.initialized())
-      {
-        state.spin_ekf.set_prior_radius(armor_ring_prior(d.class_id));
-        state.spin_ekf.init(p_world);
-      }
-      state.spin_ekf.predict(dt);
-
-      const int N = armor_count(d.class_id, d.large_armor);
-      std::vector<EkfSpin::PlateObs> plates;
-      plates.reserve(detections.size());
-      for (const auto &d2 : detections)
-      {
-        if (d2.box.width < kMinBoxPx)
-          continue;
-        cv::Vec3d rv2, tv2;
-        double e2 = 0.0;
-        if (!solve_armor(d2, calibration, rv2, tv2, e2))
-          continue;
-        const Eigen::Vector3d p2(tv2[0], tv2[1], tv2[2]);
-        const Eigen::Vector3d w2 = to_world(p2, calibration, imu_q);
-        EkfSpin::PlateObs o;
-        o.p = w2;
-        o.yaw = armor_yaw_world(rv2, calibration, imu_q, state.spin_ekf.center(), w2);
-        o.sigma_a = kAngleSigma;
-        plates.push_back(o);
-      }
-      // 板数：先按车型给初值；在线判别默认关闭（见文档"板数辨识"一节）
-      state.spin_ekf.set_armor_num(N);
-      if (kOnlineArmorNum)
-        state.spin_ekf.set_armor_num_candidates({3, 4});
-      state.spin_ekf.update_multi(plates, N);
-
-      const double w_spin = state.spin_ekf.omega();
-      // 半径撞到边界说明圆周模型发散 → 退回 CTRV，别用错弧长外推
-      state.spin_active = std::abs(w_spin) > kSpinOmegaThresh &&
-                          state.spin_ekf.radius_trusted();
-      if (state.spin_active)
-        state.spin_rate = w_spin;
-    }
-    else
-    {
-      state.spin_active = false; // 只用 CTRV
-    }
+    // 改动 G1：ekf_spin 已关闭并从主链路移除（见 docs/改动G-清理-说明.md）
+    state.spin_active = false;
+    state.spin_rate = 0.0;
 
     Eigen::Vector3d p_pred =
-        state.spin_active
-            ? state.spin_ekf.predict_future(training::g_pred_lead_s)
-            : (use_cv ? state.kf.predict_future(training::g_pred_lead_s)
-                      : state.ekf.predict_future(training::g_pred_lead_s));
-    if (!state.spin_active)
+        use_cv ? state.kf.predict_future(training::g_pred_lead_s)
+               : state.ekf.predict_future(training::g_pred_lead_s);
     {
       // 速度估计不准时，250 ms 外推会把位置放大成米级跳变；限幅后最坏只是"提前量不足"
       // 旋转模型走的是圆周，位移本来就可能接近直径，不做限幅
@@ -963,7 +825,7 @@ namespace training
                                state.lost_frames,
                                static_cast<float>(state.spin_rate),
                                static_cast<float>(state.velocity.z()),
-                               static_cast<float>(state.spin_ekf.radius()),
+                               0.0F, // spin_r（ekf_spin 已移除）
                                state.spin_active ? 1 : 0,
                                static_cast<float>(state.pipeline_latency_s * 1000.0),
                                static_cast<float>(state.aim_point.x()),
@@ -1011,7 +873,6 @@ namespace training
 
     // 2. 预测本帧的目标位置：ROI 在检测之前算，只能用上一帧状态外推
     //    延迟 = 一帧间隔（约 28 ms）+ 传输/推理，取 40 ms
-    constexpr float kLatencyS{0.040F}; // 单位 s
     const cv::Point2f pred_c{state.target_px.x + state.px_velocity.x * kLatencyS,
                              state.target_px.y + state.px_velocity.y * kLatencyS};
     const float drift = cv::norm(state.px_velocity) * kLatencyS;
