@@ -3,6 +3,7 @@
 #include "aim_state.hpp"
 #include "traj_gen.hpp"
 #include "ballistics.hpp"
+#include "aim_solver.hpp"
 #include "debug_flags.hpp"
 
 #include <algorithm>
@@ -87,8 +88,9 @@ namespace training
 
     const auto hold_last = [&]() -> Command
     {
-      // 改动 B：丢目标/无解时作废提前量 EMA，避免重新捕获后沿用旧值
-      training::g_aim.yaw_lead_init = false;
+      // 改动 U2：丢目标/无解时重置角度 KF，避免重新捕获后沿用旧角度/角速度
+      training::g_aim.kf_yaw.init = false;
+      training::g_aim.kf_pitch.init = false;
       const double age = std::chrono::duration<double>(
                              std::chrono::steady_clock::now() - last_ok_t)
                              .count();
@@ -144,7 +146,11 @@ namespace training
     // solve_aim 约定 **x 轴 = 正前方**，所以位置必须用**云台系**（x 前 / y 左 / z 上）。
     // 注意：相机系是 z 朝前、y 朝下，直接把 p_cam 传进去会算错（曾导致"云台不转"：
     //       目标在光轴上时 p_cam=(0,0,3) → 水平距离 0 → 直接返回空指令）。
-    Eigen::Vector3d p = g_target_gimbal_valid ? g_target_gimbal : target.position;
+    // 改动 U2：优先用"bearing + 慢深度"重建的位置（角度优先），
+    // 它只用像素方向与慢深度，不带 PnP 深度双峰噪声。
+    Eigen::Vector3d p = g_target_clean_valid ? g_target_clean_gimbal
+                                              : (g_target_gimbal_valid ? g_target_gimbal
+                                                                       : target.position);
 
     // 速度：用 lesson04 从**世界系速度**旋回云台系的值。
     // 不能用"相机系 6 帧拟合"——云台一转，p_cam 跟着变，拟合出来的是
@@ -172,7 +178,9 @@ namespace training
     if (p.norm() < 0.5 || std::hypot(p.x(), p.y()) < 0.30)
       return hold_last();
 
-    const AimSolution sol = solve_aim(p, v, pp);
+    // 改动 U2：只解**静止目标**弹道（drop 与 τ）。目标运动由角度 EKF 的
+    // 角速度前馈补偿；深度噪声不再进弹道解算（也省掉一次求解，fps 回升）。
+    const AimSolution sol = solve_aim(p, Eigen::Vector3d::Zero(), pp);
     if (!sol.ok)
       return hold_last();
 
@@ -203,6 +211,10 @@ namespace training
       azim = std::clamp(azim, -kElevLimit, kElevLimit);
       elev = std::clamp(elev, -kElevLimit, kElevLimit);
     }
+
+    // 改动 U1：伺服量测用**像素直算的 bearing**（PnP 角度只作退化/诊断）。
+    const double baz = g_bearing_valid ? g_bearing_az : azim;
+    const double bel = g_bearing_valid ? g_bearing_el : elev;
 
     // ==================== 静态标定模式 ====================
     // 触发：按 c（main 里置 training::g_calib = true）
@@ -290,49 +302,51 @@ namespace training
       return c;
     }
 
-    // 弹道补偿：**纯重力 drop**（用 v=0 的静止解）。
-    // 20261129_193009 实测：drop 在静止靶段仍摆动 0.16°~2.79° —— 因为旧写法
-    // drop = sol.pitch − phi_target 把"目标速度 × (τ+latency)"的垂直提前量也算了进去，
-    // vz 噪声（±0.3 m/s）经 0.23 s 外推 = ±69 mm ⇒ ±1.5° 俯仰抖动。
-    // 现在 drop 只含重力项（物理上 1~3°、对同一距离是常数），抖动消失；
-    // 目标的垂直提前量不再由俯仰补偿（平移靶垂直速度≈0，代价可忽略）。
+    // 弹道补偿：**纯重力 drop**。p 已是"bearing + 慢深度"重建的位置，
+    // 天然只有重力项，没有 vz 噪声经外推放大的分量（20261129_193009 的教训）。
     const double phi_target = std::atan2(p.z(), std::hypot(p.x(), p.y()));
-    double drop = sol.pitch - phi_target; // 退化值（静止解失败时用）
-    {
-      const AimSolution still = solve_aim(p, Eigen::Vector3d::Zero(), pp);
-      if (still.ok)
-        drop = still.pitch - phi_target;
-    }
+    const double drop = sol.pitch - phi_target;
     if (std::abs(drop) > 10.0 * M_PI / 180.0)
-      return hold_last(); // 仍不合理 → 沿用上次指令
+      return hold_last(); // 不合理 → 沿用上次指令
 
-    // ==================== 改动 B：原始方位 + 平滑物理提前量 ====================
-    // 20261129_193009 的"对角抖动"根因（实测）：
-    //   · Step A 的滤波 bearing/elev 比原始 PnP 更抖（elev std 0.73→1.17°、
-    //     方位 2.00→2.42°；滤波位置带深度噪声与姿态残差），yaw 与 pitch 噪声同源
-    //     ⇒ 图像上沿对角线晃；
-    //   · drop 里含 vz×(τ+latency)，vz 噪声把俯仰推 ±1.5°。
-    // 所以这里：方位误差用**原始 azim**（与 835dc86 相同），只把"提前量"作为
-    // 慢变量单独叠加；ω 做野值剔除 + 死区 + 钳位 + EMA。
-    //
-    // 提前量 = 目标视线角速度 ω × (τ + 环路等效滞后 dt/(αK))
-    //   推导：P 环+低通的稳态误差 e_ss = ω·dt/(αK)（dt 28ms、α0.25、K0.45 ⇒ 0.249 s，
-    //   15°/s 时 3.7°，与实测 3.5° 吻合）⇒ 加上 τ 后稳态指向 = 拦截点。
+    // ==================== 改动 T：命中时刻固定点解 ====================
+    // t_h = t0 + τ_g(q_cmd(t_h)) + τ_f(p_t(t_h))，t_h 唯一未知量，带阻尼迭代。
+    // t0 取"当前有效时刻" = 图像时刻 + 流水线/指令/开火延迟（pp.latency 已含）。
+    const double t0_s = std::chrono::duration<double>(
+                            timestamp.time_since_epoch()).count() + pp.latency;
+    training::FireSolution fs = training::solve_fire_solution(
+        p, v, t0_s, pp,
+        training::g_tune.gimbal_wmax_yaw, training::g_tune.gimbal_amax_yaw,
+        training::g_tune.gimbal_wmax_pitch, training::g_tune.gimbal_amax_pitch,
+        training::g_tune.tau_settle,
+        training::g_aim.last_t_hit);
+    if (fs.ok)
+      training::g_aim.last_t_hit = fs.t_hit;
+
+    // ==================== 改动 U2：角度 EKF 驱动伺服 ====================
+    // 依据（工作区文档《统一问题-角度与位置分离》）：
+    //   伺服只该依赖**角度**，位置（尤其深度）只用于 drop / 飞行时间。
+    //   · yaw  ：量测 az_w = gy + bearing_az（图像时刻姿态，E1 已对齐）；
+    //            2 状态 KF（世界方位 + 角速度），az_pred = az + daz·T_ff。
+    //   · pitch：量测相对仰角 bel，2 状态 KF **只平滑、不做速率前馈**
+    //            （相对角速率含云台自身俯仰运动，前馈等于"误差导数前馈"，违反红线 1）。
+    //   · T_ff = τ + dt/(αK)：P 环+低通的稳态滞后 e_ss = ω·dt/(αK)
+    //            （dt 28ms、α0.25、K0.45 ⇒ 0.249 s，15°/s 时 3.7°，与实测 3.5° 吻合）。
     {
-      const double r2xy = p.x() * p.x() + p.y() * p.y();
-      double omega = (r2xy > 1e-6)
-                         ? (p.x() * v.y() - p.y() * v.x()) / r2xy
-                         : 0.0; // 视线角速度 ψ̇ = (p×v)_z / ρ²
+      auto &kf_yaw = training::g_aim.kf_yaw;
+      auto &kf_pitch = training::g_aim.kf_pitch;
+      const double now_s = std::chrono::duration<double>(
+                               timestamp.time_since_epoch()).count();
 
-      // 野值剔除：2 m 外的地面车不可能给出 >45°/s 的视线角速度；
-      // 实测速度估计偶发尖峰（om 曾到 ±57°/s），这类帧直接不用，交给 EMA 自然衰减。
-      if (std::abs(omega) > training::g_tune.yaw_ff_max_rate)
-        omega = 0.0;
-      // 死区：静止/慢速时 ω 基本是速度噪声
-      if (std::abs(omega) < training::g_tune.yaw_ff_min_rate)
-        omega = 0.0;
+      // 世界方位量测（云台方位 + 相对方位）
+      const double az_w = g_gimbal_yaw + baz;
 
-      // 环路等效滞后 dt/(αK)：用实测帧间隔，避免写死 0.031
+      training::angle_kf_update(kf_yaw, az_w, now_s,
+                                training::g_tune.ang_q_az, training::g_tune.ang_r_az);
+      training::angle_kf_update(kf_pitch, bel, now_s,
+                                training::g_tune.ang_q_el, training::g_tune.ang_r_el);
+
+      // 环路等效滞后 dt/(αK)：用实测帧间隔
       double dt_ctl = 0.03;
       if (training::g_aim.lpf_valid)
         dt_ctl = std::clamp(
@@ -342,35 +356,30 @@ namespace training
       const double alpha = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
       const double kp_gain = std::max(0.05, training::g_tune.traj_k_yaw);
       const double t_lag = dt_ctl / (alpha * kp_gain);
+      // 参考外推时长：优先用固定点命中时刻（含云台转动+飞行），否则退回 τ。
+      // 伺服参考额外钳到 ref_horizon_max：大误差（如换板/捕获）时不至于把参考甩太远。
+      const double t_hit_rel = fs.ok
+                                   ? std::clamp(fs.t_hit - t0_s, 0.0, 0.6)
+                                   : std::clamp(sol.tau, 0.0, 0.6);
+      const double t_ref = std::clamp(t_hit_rel, 0.0,
+                                      training::g_tune.ref_horizon_max);
+      const double t_ff = t_ref + t_lag;
 
-      double lead_raw = omega * (sol.tau + t_lag);
-      lead_raw = std::clamp(lead_raw * training::g_tune.lead_scale,
-                            -training::g_tune.lead_max,
-                            training::g_tune.lead_max);
+      // 角速度限幅（物理上限 45°/s）：速度野值不能把提前角推飞
+      const double daz = std::clamp(kf_yaw.d, -0.785, 0.785);
+      const double az_pred = kf_yaw.a + daz * t_ff;
+      const double el_pred = kf_pitch.a;
 
-      // EMA：提前量是慢变量（靶车 4 s 周期），重平滑不会引入可观滞后
-      auto &lead_ema = training::g_aim.yaw_lead_ema;
-      if (!training::g_aim.yaw_lead_init)
-      {
-        lead_ema = lead_raw;
-        training::g_aim.yaw_lead_init = true;
-      }
-      else
-      {
-        const double a =
-            std::clamp(training::g_tune.lead_ema_alpha, 0.02, 1.0);
-        lead_ema += a * (lead_raw - lead_ema);
-      }
-      training::g_aim.lead_dbg = lead_ema;
-      training::g_aim.omega_dbg = omega;
+      training::g_aim.lead_dbg = daz * t_ff;
+      training::g_aim.omega_dbg = daz;
+      training::g_aim.az_pred_dbg = az_pred - g_gimbal_yaw;
 
-      // 参考角 = 原始方位 + 提前量（都是相对量，直接加到当前角上）
+      // yaw：参考 = 目标未来世界方位，相对式叠加到当前角（环路增益不变）
       const double dyaw_ref = std::remainder(
-          azim + lead_ema + training::g_yaw_offset, 2.0 * M_PI);
+          az_pred - g_gimbal_yaw + training::g_yaw_offset, 2.0 * M_PI);
       const double dyaw_clamped = std::clamp(dyaw_ref, -kElevLimit, kElevLimit);
 
-      // 死区放在**指令增量**上：静止靶时参考只有 0.1~0.8°，
-      // 若照单全收，云台会跟着残余噪声左右微摆。小于 1.0° 直接不动。
+      // 死区放**指令增量**上：静止靶时参考只有 0.1~0.8°，若照单全收会左右微摆
       if (std::abs(dyaw_clamped) < kYawDeadband)
         cmd.yaw = g_gimbal_yaw;
       else
@@ -378,14 +387,8 @@ namespace training
             g_gimbal_yaw + training::g_tune.traj_k_yaw * dyaw_clamped,
             2.0 * M_PI);
 
-      // ==================== 俯仰：反馈式 + 纯重力 drop（与 835dc86 一致） ====================
-      // N3 的教训（20261129_172032）：绝对式 `LEVEL − sol.pitch` 与反馈式恒差 ≈15°，
-      // 因为 sol.pitch 在云台系、elev 在相机系，中间隔着 25° 安装角；
-      // 且绝对式没有反馈、误差不会自收敛 ⇒ 云台永久抬头。
-      //   ★ 实测耦合：Δelev / Δgp = +1.04
-      //     （gp 22.32→18.92 时 elev −7.52→−11.06：gp 变小 ⇒ 目标在画面里更靠下）
-      //     ⇒ 要消除误差，gp 必须 **减去** elev：cmd = gp − elev − drop
-      cmd.pitch = g_gimbal_pitch - elev - drop;
+      // pitch：反馈式 + 平滑后的相对仰角 + 纯重力 drop（与 835dc86 同口径）
+      cmd.pitch = g_gimbal_pitch - el_pred - drop;
     }
     // 符号：反馈与指令同号（kPitchSign = +1，见文件头注释），偏置最后叠加。
     cmd.pitch = kPitchSign * cmd.pitch + training::g_pitch_offset;
@@ -457,18 +460,20 @@ namespace training
       {
         std::printf("[aim] gy=%+7.2f gp=%+7.2f | pg=(%+5.2f,%+5.2f,%+5.2f) "
                     "pc=(%+5.2f,%+5.2f,%+5.2f) cam_ok=%d | "
-                    "azim=%+6.2f syaw=%+6.2f lead=%+5.2f elev=%+6.2f drop=%+5.2f off=%+5.1f | "
-                    "cmd=(%+7.2f,%+6.2f) om=%+6.1f°/s shoot=%d\n",
+                    "azim=%+6.2f baz=%+6.2f azp=%+6.2f lead=%+5.2f elev=%+6.2f drop=%+5.2f off=%+5.1f | "
+                    "cmd=(%+7.2f,%+6.2f) om=%+6.1f°/s tf=%4.0fms th=%4.0fms shoot=%d\n",
                     g_gimbal_yaw * 180.0 / M_PI, g_gimbal_pitch * 180.0 / M_PI,
                     p.x(), p.y(), p.z(),
                     g_target_cam.x(), g_target_cam.y(), g_target_cam.z(),
                     g_target_cam_valid ? 1 : 0,
-                    azim * 180.0 / M_PI, sol.yaw * 180.0 / M_PI,
+                    azim * 180.0 / M_PI, baz * 180.0 / M_PI,
+                    training::g_aim.az_pred_dbg * 180.0 / M_PI,
                     training::g_aim.lead_dbg * 180.0 / M_PI,
                     elev * 180.0 / M_PI, drop * 180.0 / M_PI,
                     training::g_pitch_offset * 180.0 / M_PI,
                     cmd.yaw * 180.0 / M_PI, cmd.pitch * 180.0 / M_PI,
                     training::g_aim.traj_dbg_omega,
+                    fs.tau_f * 1000.0, (fs.t_hit - t0_s) * 1000.0,
                     cmd.shoot ? 1 : 0);
         std::fflush(stdout);
       }
@@ -599,10 +604,17 @@ namespace training
         holding = false;
       }
 
-      // 开火门控（讲义：比较"云台实测角"和"指令角"）
+      // 开火门控：云台已收敛（原判据）+ 固定点解收敛、飞行时间可信
+      // （对应 Ran_AutoFire 的 for_a_hit：电机跟上 + 命中解有效；不再盲发）
       const double dyaw = std::remainder(cmd.yaw - g_gimbal_yaw, 2.0 * M_PI);
       const double dpitch = cmd.pitch - g_gimbal_pitch;
-      cmd.shoot = std::abs(dyaw) < kFireAngleTol && std::abs(dpitch) < kFireAngleTol;
+      const bool aim_ok =
+          std::abs(dyaw) < kFireAngleTol && std::abs(dpitch) < kFireAngleTol;
+      const bool sol_ok = fs.ok && fs.converged && fs.tau_f > 0.02 &&
+                          fs.tau_f < training::g_tune.fire_max_flight_s;
+      // 发射方向与当前指向一致（偏航残差；俯仰用 cmd/gp 判据，避免安装角混算）
+      const bool dir_ok = std::abs(fs.yaw) < 1.5 * M_PI / 180.0;
+      cmd.shoot = aim_ok && sol_ok && dir_ok;
 
       if (cmd.shoot && !holding)
       {

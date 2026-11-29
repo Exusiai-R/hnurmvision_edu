@@ -817,6 +817,46 @@ namespace training
       const Eigen::Vector3d v_world = state.velocity;
       training::g_target_gimbal_vel = R_g2w.transpose() * v_world;
       training::g_target_gimbal_valid = state.phase == TrackingState::Phase::kTracking;
+
+      // ==================== 改动 U1/U2：角度优先 ====================
+      // bearing 只由四角中心与内参决定，PnP 的深度噪声进不来；
+      // 深度单独慢 EMA（α=0.05 ≈ 0.6 s），只用于 drop / 飞行时间。
+      {
+        const double fx = calibration.matrix.at<double>(0, 0);
+        const double fy = calibration.matrix.at<double>(1, 1);
+        const double cx = calibration.matrix.at<double>(0, 2);
+        const double cy = calibration.matrix.at<double>(1, 2);
+        const cv::Point2f c = center_of(d.corners.data());
+        training::g_bearing_az = -std::atan2(c.x - cx, fx);
+        training::g_bearing_el = -std::atan2(c.y - cy, fy);
+        training::g_bearing_valid = true;
+
+        const double d_now = p_cam.norm();
+        if (!state.depth_slow_init)
+        {
+          state.depth_slow = d_now;
+          state.depth_slow_init = true;
+        }
+        else
+        {
+          state.depth_slow += 0.05 * (d_now - state.depth_slow);
+        }
+        training::g_depth_slow = state.depth_slow;
+        training::g_depth_valid = state.depth_slow > 0.1;
+
+        // 用 bearing + 慢深度重建相机系点（z=1 的单位方向 × 距离），再转云台系
+        const double az = training::g_bearing_az;
+        const double el = training::g_bearing_el;
+        Eigen::Vector3d n(-std::tan(az), -std::tan(el), 1.0);
+        n.normalize();
+        const Eigen::Vector3d p_cam_clean = state.depth_slow * n;
+        training::g_target_clean_gimbal =
+            R_c2g_e * p_cam_clean + calibration.camera_to_gimbal_translation;
+        training::g_target_clean_valid =
+            training::g_target_clean_gimbal.allFinite() &&
+            training::g_target_clean_gimbal.norm() > 0.3 &&
+            training::g_target_clean_gimbal.norm() < 12.0;
+      }
     }
 
     // ---- 弹道解算（北工大《弹道解算及云台角度求解算法》）----

@@ -86,6 +86,20 @@ namespace training
   // 完全不需要知道相机/枪口的安装角（伺服式，闭环收敛）。
   inline Eigen::Vector3d g_target_cam{Eigen::Vector3d::Zero()};
   inline bool g_target_cam_valid{false};
+
+  // ---- 改动 U1/U2：角度优先架构 ----
+  // bearing 由四角像素直接算（不经 PnP / 世界系），是伺服要用的干净角度：
+  //   az = -atan2(u - cx, fx)   （与旧 azim 同号：右偏为负）
+  //   el = -atan2(v - cy, fy)   （与旧 elev 同号：上偏为正）
+  inline double g_bearing_az{0.0};
+  inline double g_bearing_el{0.0};
+  inline bool g_bearing_valid{false};
+  // 慢 EMA 深度：只用于 drop / 飞行时间，**不进口服**
+  inline double g_depth_slow{0.0};
+  inline bool g_depth_valid{false};
+  // 用 bearing + 慢深度重建的云台系位置（供 solve_aim 算 drop/τ）
+  inline Eigen::Vector3d g_target_clean_gimbal{Eigen::Vector3d::Zero()};
+  inline bool g_target_clean_valid{false};
   // 目标在**相机系**下的速度（由最近几帧 PnP 位置最小二乘拟合）。
   // 不经过世界系，因此不受任何坐标系偏置影响 —— 提前量的方向就靠它。
   // 相机系->云台系 的旋转（由 lesson04 每帧写入，lesson05 用来旋转速度）

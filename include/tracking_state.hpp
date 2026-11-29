@@ -98,6 +98,9 @@ namespace training
     double distance_m{0.0}; // 最近一次解算得到的目标距离，0 表示未测得
     // 距离的滑动平均：用于"时间维度的门 2"，拒绝突然变成 5 m 的误检
     double dist_ema{0.0};
+    // 改动 U2：慢 EMA 深度（α=0.05 ≈ 0.6 s），只用于 drop / 飞行时间
+    double depth_slow{0.0};
+    bool depth_slow_init{false};
     int dist_reject{0}; // 门 2b 连续拒绝次数（用于逃生）
     double reproj_err_px{0.0};
 

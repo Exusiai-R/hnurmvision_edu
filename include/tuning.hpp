@@ -89,6 +89,22 @@ namespace training
     double lead_ema_alpha{0.20};          // 提前量 EMA 系数（越小越平滑、越滞后）
     double yaw_ff_min_rate{0.03};         // 视线角速度死区（rad/s，≈1.7°/s）
     double yaw_ff_max_rate{0.785};        // 视线角速度野值上限（rad/s=45°/s，超过视为尖峰丢弃）
+
+    // ---- 改动 U2：角度 EKF（角度优先架构）----
+    double ang_q_az{0.08};    // 世界方位角速度过程噪声 (rad²/s³)
+    double ang_q_el{0.03};    // 相对仰角角速度过程噪声 (rad²/s³)
+    double ang_r_az{4.9e-5};  // 方位量测噪声方差 (rad²，≈0.4°)
+    double ang_r_el{4.9e-5};  // 仰角量测噪声方差 (rad²，≈0.4°)
+
+    // ---- 改动 T：固定点命中时刻求解（云台时间模型 + 开火窗口）----
+    // 两轴分开：俯仰被 g_pitch_max_rate 限在 0.15 rad/s，比偏航慢一个量级
+    double gimbal_wmax_yaw{1.0};    // 偏航有效最大角速度（rad/s；= traj 高档）
+    double gimbal_amax_yaw{8.0};    // 偏航有效最大角加速度（rad/s²）
+    double gimbal_wmax_pitch{0.15}; // 俯仰有效最大角速度（rad/s）
+    double gimbal_amax_pitch{2.0};  // 俯仰有效最大角加速度（rad/s²）
+    double tau_settle{0.04};        // 到位稳定时间（s）
+    double fire_max_flight_s{0.35}; // 超过这个飞行时间视为不可击发（弱模型不盲发）
+    double ref_horizon_max{0.25};   // 伺服参考外推的保守上限（s），防止大误差时过冲
   };
   inline Tunables g_tune;
 
