@@ -80,6 +80,15 @@ namespace training
     int aim_trace_every{10};
     bool aim_clamp_vz{true};
     double aim_vz_limit{0.30};
+
+    // ---- 改动 B：延迟预算 + 物理前馈（Step B）----
+    double lat_cmd_s{0.030};              // 指令下发→云台执行（约一帧，可标定）
+    double lat_fire_s{0.020};             // 开火机构延迟（s）
+    double lead_scale{1.0};               // 提前量缩放：出现超前振荡时先降它
+    double lead_max{6.0 * M_PI / 180.0};  // 提前量钳位（rad）
+    double lead_ema_alpha{0.20};          // 提前量 EMA 系数（越小越平滑、越滞后）
+    double yaw_ff_min_rate{0.03};         // 视线角速度死区（rad/s，≈1.7°/s）
+    double yaw_ff_max_rate{0.785};        // 视线角速度野值上限（rad/s=45°/s，超过视为尖峰丢弃）
   };
   inline Tunables g_tune;
 

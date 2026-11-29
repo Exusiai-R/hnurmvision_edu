@@ -55,6 +55,14 @@ namespace training
     double traj_dbg_omega{0.0}; // 参考角速度（deg/s）
     double traj_dbg_lead{0.0};  // 预留
 
+    // ---- 改动 B：提前量 EMA（跨帧）----
+    // 提前量 = 视线角速度 × (τ + 环路滞后)，是慢变量；单独平滑，
+    // 避免把速度估计噪声直接灌进伺服（Step A 不稳定的主因）。
+    double yaw_lead_ema{0.0};   // 平滑后的提前量（rad）
+    bool yaw_lead_init{false};
+    double lead_dbg{0.0};       // 打点：本帧使用的提前量（rad）
+    double omega_dbg{0.0};      // 打点：目标视线角速度（rad/s）
+
     // ---- 开火保持 ----
     TimePoint hold_until{};
     double hold_yaw{0.0};
