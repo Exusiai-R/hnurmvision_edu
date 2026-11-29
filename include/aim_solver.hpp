@@ -35,6 +35,7 @@ namespace training
     double tau_g{0.0};    // 云台转动时间（s，含稳定）
     double yaw{0.0};      // 发射方位（相对云台 x 轴，rad）
     double pitch{0.0};    // 发射仰角（相对云台 x 轴，rad）
+    double dq_yaw{0.0};   // 云台需要转过的方位角（相对当前指向）
     double drop{0.0};     // 重力+阻力造成的抬升角（rad）
     Eigen::Vector3d p_hit{Eigen::Vector3d::Zero()}; // 击打点（云台系，t0 时刻）
     int iters{0};
@@ -71,9 +72,11 @@ namespace training
       const ProjectileParams &pp,
       double wy, double ay, double wp, double ap, double settle,
       double warm_t = 0.0,
-      int max_iters = 8, double eps = 0.004, double damp = 0.6)
+      int max_iters = 10, double eps = 0.004, double damp = 0.6)
   {
     FireSolution fs;
+    (void)wp; // 俯仰轴限速暂不建模（安装角使绝对 pitch 不可用；稳态俯仰已在位）
+    (void)ap;
     const double r0 = p0.norm();
     if (r0 < 0.5 || pp.v0 < 1.0 || !p0.allFinite() || !v0.allFinite())
       return fs;
@@ -94,11 +97,18 @@ namespace training
       if (!s.ok)
         return fs;
 
-      // 云台转动时间：两轴同时转，各按自己的限速算，取较大者（+ 稳定时间一次）
+      // 云台转动时间：**只用偏航残差**。
+      // ★ 20261129_224403 的教训：这里曾用 s.yaw/s.pitch 的**绝对值**当转角，
+      //   而 s.pitch 含相机相对云台体的 25° 安装角 ⇒ τ_g 被算成 ~2.9 s，
+      //   th 达到 3 s，伺服参考被钳到上限、系统性多给 ω·0.1 s 的提前量
+      //   （2.6 m 处约 80 mm）⇒ 弹丸从装甲板侧面掠过。
+      //   s.yaw 的绝对值是"相对云台 x 轴"的方位，稳态下（云台已指向拦截点）≈0，
+      //   只有在捕获/大偏差时才大——正是我们要的"需要转多少"。
+      //   俯仰：25° 安装角使绝对 pitch 不可用；稳态俯仰已在位，故只计稳定时间。
       const double tg_y = gimbal_slew_time(s.yaw, wy, ay, 0.0);
-      const double tg_p = gimbal_slew_time(s.pitch, wp, ap, 0.0);
-      tau_g = std::max(tg_y, tg_p) + settle;
+      tau_g = tg_y + settle;
       tau_f = s.tau;
+      fs.dq_yaw = s.yaw;
 
       const double t_new = t0 + tau_g + tau_f;
       fs.yaw = s.yaw;
