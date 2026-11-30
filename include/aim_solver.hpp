@@ -110,7 +110,13 @@ namespace training
       tau_f = s.tau;
       fs.dq_yaw = s.yaw;
 
-      const double t_new = t0 + tau_g + tau_f;
+      // ★ 20261130_200600 的教训：t_h 里加 tau_g 会形成"跟踪残差→τ_g→t_h→更大的
+      //   发射角→更大的 τ_g"的正反馈——实测 th 从 174 ms 涨到 400 ms，
+      //   固定点算出的发射方向偏离光轴 10°+，开火门控 dir 通过率从 55% 掉到 4%，
+      //   fs.ok 大部分为 false ⇒ 击发很少、dps 从 40 掉到 29。
+      //   讲义第五讲明确：τ_g 决定"云台能不能跟上"，不属于提前量。
+      //   因此 t_h = t0 + tau_f（tau_g 只作为输出保留，供显示/限速判断）。
+      const double t_new = t0 + tau_f;
       fs.yaw = s.yaw;
       fs.pitch = s.pitch;
       fs.p_hit = p_h;

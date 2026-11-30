@@ -1,11 +1,11 @@
 #include "lessons.hpp"
 #include "io_context.hpp"
 
-#include "ballistics.hpp"   // g_ballistics_drag / g_gimbal_yaw
+#include "ballistics.hpp" // g_ballistics_drag / g_gimbal_yaw
 #include "debug_flags.hpp"
 #include "sim_truth.hpp"
 
-#include <opencv2/calib3d.hpp>   // cv::projectPoints（画蓝准星要用）
+#include <opencv2/calib3d.hpp> // cv::projectPoints（画蓝准星要用）
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -122,11 +122,11 @@ namespace
     if (!cal.valid())
       return false;
     const Eigen::Matrix3d R_g2w = r_gimbal_to_world(imu_q);
-    const Eigen::Vector3d p_g = R_g2w.transpose() * p_world;          // -> 云台系
+    const Eigen::Vector3d p_g = R_g2w.transpose() * p_world; // -> 云台系
     const Eigen::Vector3d p_c = cal.camera_to_gimbal.transpose() *
-                                (p_g - cal.camera_to_gimbal_translation);   // -> 相机系
+                                (p_g - cal.camera_to_gimbal_translation); // -> 相机系
     if (p_c.z() <= 0.1)
-      return false;                                                   // 在相机后方
+      return false; // 在相机后方
 
     std::vector<cv::Point3f> obj{cv::Point3f(static_cast<float>(p_c.x()),
                                              static_cast<float>(p_c.y()),
@@ -154,7 +154,7 @@ namespace
     if (px.x < 0 || px.y < 0 || px.x >= canvas.cols || px.y >= canvas.rows)
       return;
 
-    const cv::Scalar kBlue(255, 128, 0);      // BGR
+    const cv::Scalar kBlue(255, 128, 0); // BGR
     const cv::Point c(cvRound(px.x), cvRound(px.y));
     cv::drawMarker(canvas, c, kBlue, cv::MARKER_CROSS, 26, 2, cv::LINE_AA);
     cv::circle(canvas, c, 11, kBlue, 2, cv::LINE_AA);
@@ -273,7 +273,8 @@ namespace
   {
     const auto now = std::chrono::system_clock::now();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        now.time_since_epoch()).count();
+                        now.time_since_epoch())
+                        .count();
     std::printf("[gui] %s -> %s\n", name, state);
     std::fflush(stdout);
     auto &ofs = gui_event_log();
@@ -533,7 +534,7 @@ namespace training::dbg
   bool io{true};          // [IO] / [read] / [Write]
   bool det{false};        // [det] 检测耗时、模型/模板加载
   bool rune{true};        // [rune] 圆心 r/w、模板分数
-  bool gui{false};        // [gui] 按键切换提示（默认关，按键时不需要刷屏）
+  bool gui{true};         // [gui] 按键切换提示（默认关，按键时不需要刷屏）
   bool aim{true};         // [aim] 云台角/偏差/指令（每 15 帧）
   bool trace{true};       // [trace] 抖动诊断
   bool sel{true};         // [sel] 选板事件
@@ -599,22 +600,23 @@ int main(int argc, char **argv)
     {
       const auto now = std::chrono::system_clock::now();
       const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          now.time_since_epoch()).count();
+                          now.time_since_epoch())
+                          .count();
       ofs << ms << ",start,默认配置," << "ROI=off,refine=subpix,drag="
           << (training::g_ballistics_drag ? "on" : "off") << '\n';
       ofs.flush();
     }
     if (training::dbg::init)
       std::printf("[init] 默认配置: ROI=off, refine=subpix, drag=%s\n",
-                training::g_ballistics_drag ? "on" : "off");
+                  training::g_ballistics_drag ? "on" : "off");
     std::fflush(stdout);
   }
 
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
 
-  RoiMode roi_mode = RoiMode::kOff;          // 默认关闭 ROI 裁剪
+  RoiMode roi_mode = RoiMode::kOff; // 默认关闭 ROI 裁剪
   const float manual_zoom = 2.0F;
-  RefineMode refine_mode = RefineMode::kSubpix;   // 默认开启亚像素精修
+  RefineMode refine_mode = RefineMode::kSubpix; // 默认开启亚像素精修
   RuneCenterFilter rune_filter;
   const int subpix_win = 5;
   double last_ms = 0.0;
@@ -695,14 +697,16 @@ int main(int argc, char **argv)
         if (++diag_n % 60 == 0 && recent.size() == 60)
         {
           Eigen::Vector3d mean = Eigen::Vector3d::Zero();
-          for (const auto &p : recent) mean += p;
+          for (const auto &p : recent)
+            mean += p;
           mean /= static_cast<double>(recent.size());
           double var = 0.0;
-          for (const auto &p : recent) var += (p - mean).squaredNorm();
+          for (const auto &p : recent)
+            var += (p - mean).squaredNorm();
           const double sd = std::sqrt(var / static_cast<double>(recent.size()));
           if (training::dbg::tf)
             std::printf("[tf] mode=%d  p_world=(%+.2f,%+.2f,%+.2f)  std=%.0f mm\n",
-                      training::g_g2w_mode, mean.x(), mean.y(), mean.z(), sd * 1000.0);
+                        training::g_g2w_mode, mean.x(), mean.y(), mean.z(), sd * 1000.0);
           std::fflush(stdout);
         }
       }
@@ -788,7 +792,11 @@ int main(int argc, char **argv)
           {
             const Eigen::Vector3d tp(t.position[0], t.position[1], t.position[2]);
             const double d = (tp - tracking.position).squaredNorm();
-            if (d < best) { best = d; pick = &t; }
+            if (d < best)
+            {
+              best = d;
+              pick = &t;
+            }
           }
           truth_hist.push_back({input->timestamp,
                                 Eigen::Vector3d(pick->position[0],
@@ -812,9 +820,13 @@ int main(int argc, char **argv)
         {
           const Eigen::Vector3d p(t.position[0], t.position[1], t.position[2]);
           const double d = (p - tracking.position).squaredNorm();
-          if (d < best) { best = d; tp = p; }
+          if (d < best)
+          {
+            best = d;
+            tp = p;
+          }
         }
-        if (best < 25.0)   // 5 m 以内才算同一块板
+        if (best < 25.0) // 5 m 以内才算同一块板
         {
           tracking.pnp_err_mm = (tp - tracking.position).norm() * 1000.0;
           tracking.has_pnp_err = true;
@@ -902,12 +914,12 @@ int main(int argc, char **argv)
             const Eigen::Vector3d pg = R.transpose() * target->position;
             if (training::dbg::calib)
               std::printf("[calib] off=%.0f°  p_gimbal=(%+.2f,%+.2f,%+.2f) "
-                        "p_world=(%+.2f,%+.2f,%+.2f)  yaw_g=%+.1f° yaw_w=%+.1f°\n",
-                        training::g_gimbal_yaw_offset * 180.0 / M_PI,
-                        pg.x(), pg.y(), pg.z(),
-                        target->position.x(), target->position.y(), target->position.z(),
-                        std::atan2(pg.y(), pg.x()) * 180.0 / M_PI,
-                        std::atan2(target->position.y(), target->position.x()) * 180.0 / M_PI);
+                          "p_world=(%+.2f,%+.2f,%+.2f)  yaw_g=%+.1f° yaw_w=%+.1f°\n",
+                          training::g_gimbal_yaw_offset * 180.0 / M_PI,
+                          pg.x(), pg.y(), pg.z(),
+                          target->position.x(), target->position.y(), target->position.z(),
+                          std::atan2(pg.y(), pg.x()) * 180.0 / M_PI,
+                          std::atan2(target->position.y(), target->position.x()) * 180.0 / M_PI);
             std::fflush(stdout);
           }
         }
@@ -954,7 +966,7 @@ int main(int argc, char **argv)
         }
 
         const auto t_target{rec.t + std::chrono::duration_cast<training::TimePoint::duration>(
-                                    std::chrono::duration<double>(training::g_pred_lead_s))};
+                                        std::chrono::duration<double>(training::g_pred_lead_s))};
 
         const TruthSample *best{nullptr};
         double best_dt{1e9};
@@ -1136,7 +1148,7 @@ int main(int argc, char **argv)
       {
         // 偏航"高档"（平移靶用）分档；俯仰固定 0.15 rad/s 不在这里调
         static const double steps[] = {0.3, 0.6, 1.0, 1.5};
-        static int idx = 2;                     // 默认 1.0 rad/s
+        static int idx = 2; // 默认 1.0 rad/s
         idx = (idx + 1) % 4;
         training::g_yaw_rate_high = steps[idx];
         char buf[40];
@@ -1153,7 +1165,7 @@ int main(int argc, char **argv)
       else if (key == 'n' || key == 'N')
       {
         static const double steps[] = {0.0, 0.10, 0.25, 0.50};
-        static int idx = 2;                      // 默认 250 ms
+        static int idx = 2; // 默认 250 ms
         idx = (idx + 1) % 4;
         training::g_pred_lead_s = steps[idx];
         char buf[32];

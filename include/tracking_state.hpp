@@ -95,6 +95,8 @@ namespace training
     // 最近一次解算结果（世界系，单位：m）
     Eigen::Vector3d position{Eigen::Vector3d::Zero()};
     Eigen::Vector3d velocity{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d vel_ema{Eigen::Vector3d::Zero()}; // 改动 E3：速度 EMA（预测/固定点用）
+    bool vel_ema_init{false};
     double distance_m{0.0}; // 最近一次解算得到的目标距离，0 表示未测得
     // 距离的滑动平均：用于"时间维度的门 2"，拒绝突然变成 5 m 的误检
     double dist_ema{0.0};

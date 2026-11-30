@@ -385,9 +385,17 @@ namespace training
           az_pred - g_gimbal_yaw + training::g_yaw_offset, 2.0 * M_PI);
       const double dyaw_clamped = std::clamp(dyaw_ref, -kElevLimit, kElevLimit);
 
-      // 死区放**指令增量**上：静止靶时参考只有 0.1~0.8°，若照单全收会左右微摆
+      // 改动 H：死区放**指令增量**上，但不再冻结——按角度 KF 的角速度继续转。
+      // 原实现死区内 cmd.yaw = 当前角 ⇒ 云台停住，等误差攒到 1° 再跳一下，
+      // 表现为"一顿一顿"；改成速度前馈后，死区内也以目标角速度平滑跟随。
+      double dt_ff = 0.03;
+      if (training::g_aim.lpf_valid)
+        dt_ff = std::clamp(
+            std::chrono::duration<double>(timestamp - training::g_aim.lpf_prev_t)
+                .count(),
+            0.005, 0.20);
       if (std::abs(dyaw_clamped) < kYawDeadband)
-        cmd.yaw = g_gimbal_yaw;
+        cmd.yaw = std::remainder(g_gimbal_yaw + daz * dt_ff, 2.0 * M_PI);
       else
         cmd.yaw = std::remainder(
             g_gimbal_yaw + training::g_tune.traj_k_yaw * dyaw_clamped,
@@ -591,7 +599,7 @@ namespace training
       valid = true;
     }
 
-    // 开火期间"锁角"：命中瞬间靶车会短暂消失/换板，若继续追会让云台狂抖。
+    // 开火期间"锁角"（已实施改动H）：命中瞬间靶车会短暂消失/换板
     // shoot 后 kHoldAfterFire 秒内保持上一帧指令，不更新。
     {
       auto &hold_until = training::g_aim.hold_until;
@@ -602,7 +610,13 @@ namespace training
       const auto now_tp = std::chrono::steady_clock::now();
       if (holding && now_tp < hold_until)
       {
-        cmd.yaw = hold_yaw;
+        // 改动 H：锁角期间不再冻结指令，按角度 KF 的角速度继续旋转。
+        // 原来 150 ms 内指令完全不动，连发（~10 Hz）时云台几乎一直冻结 ⇒ 一顿一顿。
+        const auto hold_t0 = hold_until - std::chrono::milliseconds(150);
+        const double dt_lock =
+            std::chrono::duration<double>(now_tp - hold_t0).count();
+        cmd.yaw = std::remainder(
+            hold_yaw + training::g_aim.omega_dbg * dt_lock, 2.0 * M_PI);
         cmd.pitch = hold_pitch;
       }
       else

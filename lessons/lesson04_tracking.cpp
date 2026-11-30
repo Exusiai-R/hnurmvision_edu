@@ -679,7 +679,24 @@ namespace training
       state.cv_velocity = state.kf.velocity();
       state.cv_valid = true;
       state.position = state.kf.position();
-      state.velocity = state.kf.velocity();
+      // 改动 E3（对齐讲义 E 组）：位置 KF 的速度噪声经 250 ms 外推被放大 4 倍
+      // （实测预测框二阶差分 p95≈400 mm，pred 误差 158→300 mm）。
+      // 做 EMA（α=0.25）+ 幅值钳位（平移靶峰值 0.785 m/s，钳 1.2 m/s 足够）
+      // 供绘制/固定点使用；伺服参考走角度 KF，不受影响。
+      {
+        Eigen::Vector3d v_kf{state.kf.velocity()};
+        const double sp{v_kf.norm()};
+        if (sp > 1.2 && sp > 1e-9)
+          v_kf *= 1.2 / sp;
+        if (!state.vel_ema_init)
+        {
+          state.vel_ema = v_kf;
+          state.vel_ema_init = true;
+        }
+        else
+          state.vel_ema = 0.75 * state.vel_ema + 0.25 * v_kf;
+        state.velocity = state.vel_ema;
+      }
     }
 
     // 把判定结果广播给 lesson05（选限速档位/冻结策略）
