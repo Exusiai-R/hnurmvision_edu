@@ -82,6 +82,12 @@ namespace training
     double aim_vz_limit{0.30};
 
     // ---- 改动 B：延迟预算 + 物理前馈（Step B）----
+    // 伺服环路等效滞后（参考必须领先光轴多少秒）。
+    // 20261130_155703 实测：参考领先光轴 = 0.616·ω，而 dt/(αK) 公式只给 0.267·ω；
+    // 光轴落后目标 0.137·ω ⇒ 平移靶命中率只有 ~35%（静止靶 99%）。
+    // 差值的来源：相对式指令用**图像时刻**的 gy 做基准（多出 ω·latency/K ≈0.22ω）+ LPF/增益。
+    // 补偿：把 t_lag 提到实测值 0.6（目标：光轴领先目标 ≈ω·(t_f+Δt₁)≈0.18ω）。
+    double loop_lag_s{0.60};              // s，实测标定值；改 K/α 后需重测
     double lat_cmd_s{0.030};              // 指令下发→云台执行（约一帧，可标定）
     double lat_fire_s{0.020};             // 开火机构延迟（s）
     double lead_scale{1.0};               // 提前量缩放：出现超前振荡时先降它
@@ -112,6 +118,10 @@ namespace training
     double tau_settle{0.04};        // 到位稳定时间（s）
     double fire_max_flight_s{0.35}; // 超过这个飞行时间视为不可击发（弱模型不盲发）
     double ref_horizon_max{0.25};   // 伺服参考外推的保守上限（s），防止大误差时过冲
+
+    // ---- 改动 G：检测推理设备（GPU）----
+    // true=优先 CUDA EP（需要 GPU 版 onnxruntime + 匹配的 CUDA/cuDNN）；失败自动回退 CPU。
+    bool det_use_cuda{true};
 
     // ---- 改动 F：开火门控（2026-11-30，stepC）----
     // 旧判据 |cmd−反馈|<0.5° 在匀速跟踪时永远不满足（稳态 cmd−gy = K·e ≈1.7°）⇒ 整轮 0 击发。

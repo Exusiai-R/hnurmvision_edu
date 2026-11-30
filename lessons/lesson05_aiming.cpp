@@ -348,16 +348,9 @@ namespace training
       training::g_aim.conf_dbg =
           std::sqrt(std::max(0.0, kf_yaw.P00 + kf_pitch.P00));
 
-      // 环路等效滞后 dt/(αK)：用实测帧间隔
-      double dt_ctl = 0.03;
-      if (training::g_aim.lpf_valid)
-        dt_ctl = std::clamp(
-            std::chrono::duration<double>(timestamp - training::g_aim.lpf_prev_t)
-                .count(),
-            0.005, 0.20);
-      const double alpha = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
-      const double kp_gain = std::max(0.05, training::g_tune.traj_k_yaw);
-      const double t_lag = dt_ctl / (alpha * kp_gain);
+      // 环路滞后改用**实测常量**：dt/(αK) 公式低估约 2.3 倍（见 tuning.hpp 注释），
+      // 实测参考领先光轴 0.616·ω、光轴落后目标 0.137·ω ⇒ loop_lag_s=0.6 补偿。
+      const double t_lag = training::g_tune.loop_lag_s;
       // 参考外推时长：优先用固定点命中时刻（含云台转动+飞行），否则退回 τ。
       // 伺服参考额外钳到 ref_horizon_max：大误差（如换板/捕获）时不至于把参考甩太远。
       const double t_hit_rel = fs.ok

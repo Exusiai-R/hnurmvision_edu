@@ -16,6 +16,7 @@
 #include "lessons.hpp"
 
 #include "debug_flags.hpp"
+#include "tuning.hpp" // 改动 G：det_use_cuda
 
 #include <onnxruntime_cxx_api.h>
 #include <opencv2/dnn.hpp>
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <filesystem>
@@ -135,7 +137,87 @@ namespace training
           Ort::SessionOptions opts;
           opts.SetIntraOpNumThreads(4);
           opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-          sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode), opts);
+
+          // ==================== 改动 G：优先 CUDA EP（GPU 推理）====================
+          // 两种 onnxruntime 形态都支持，失败一律回退 CPU：
+          //  A) split-provider（PyPI onnxruntime-gpu 包 / 1.22+ 头文件）：
+          //     先 RegisterExecutionProviderLibrary 注册 provider 库，再按 EpDevice 追加；
+          //  B) 旧头文件（1.20，CPU 包）：直接按名字追加，失败即回退。
+          bool cuda_added = false;
+          if (training::g_tune.det_use_cuda)
+          {
+#if __has_include(<onnxruntime_ep_c_api.h>) // 新头文件（≥1.22，含 EpDevice / 注册 API）
+            try
+            {
+              // 注意：ORT 对**相对路径**会以核心库所在目录为基准拼接
+              // （实测传 "third_party/.../libonnxruntime_providers_cuda.so" 会被拼成
+              //   <libdir>/third_party/.../*.so）。只给文件名，provider 与核心库同目录。
+              env->RegisterExecutionProviderLibrary(
+                  "CUDA", "libonnxruntime_providers_cuda.so");
+              for (const auto &dev : env->GetEpDevices())
+              {
+                if (std::string(dev.EpName()).find("CUDA") != std::string::npos)
+                {
+                  std::vector<Ort::ConstEpDevice> epd{dev};
+                  // 设备 id 由 EpDevice 自身携带，V2 不用再传 device_id
+                  // （再传会触发 "ep.cuda.device_id already exists" 警告）；
+                  // 空配置也必须给具名变量，否则重载解析有歧义。
+                  std::unordered_map<std::string, std::string> no_opts;
+                  opts.AppendExecutionProvider_V2(*env, epd, no_opts);
+                  cuda_added = true;
+                  break;
+                }
+              }
+              if (!cuda_added)
+              {
+                std::printf("[det] 未发现 CUDA 设备（驱动/显卡？），回退 CPU\n");
+                std::fflush(stdout);
+              }
+            }
+            catch (const std::exception &e)
+            {
+              std::printf("[det] CUDA 初始化失败（%s），回退 CPU\n", e.what());
+              std::fflush(stdout);
+            }
+#else
+            try
+            {
+              opts.AppendExecutionProvider(
+                  "CUDA",
+                  {{"device_id", "0"},
+                   {"do_copy_in_default_stream", "1"},
+                   {"arena_extend_strategy", "kSameAsRequested"}});
+              cuda_added = true;
+            }
+            catch (const std::exception &e)
+            {
+              std::printf("[det] CUDA EP 不可用（%s），回退 CPU\n", e.what());
+              std::fflush(stdout);
+            }
+#endif
+          }
+
+          try
+          {
+            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode), opts);
+            if (cuda_added)
+            {
+              std::printf("[det] CUDA EP 生效（device_id=0, model=%s）\n", model_path(mode));
+              std::fflush(stdout);
+            }
+          }
+          catch (const std::exception &e)
+          {
+            if (!cuda_added)
+              throw;
+            // CUDA 会话创建失败（驱动/库/内核不匹配）→ 纯 CPU 重建
+            std::printf("[det] CUDA 会话创建失败（%s），回退 CPU\n", e.what());
+            std::fflush(stdout);
+            Ort::SessionOptions cpu_opts;
+            cpu_opts.SetIntraOpNumThreads(4);
+            cpu_opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode), cpu_opts);
+          }
         }
         catch (const std::exception &e)
         {
