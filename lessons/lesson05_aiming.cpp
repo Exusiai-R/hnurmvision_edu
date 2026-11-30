@@ -348,9 +348,23 @@ namespace training
       training::g_aim.conf_dbg =
           std::sqrt(std::max(0.0, kf_yaw.P00 + kf_pitch.P00));
 
-      // 环路滞后改用**实测常量**：dt/(αK) 公式低估约 2.3 倍（见 tuning.hpp 注释），
-      // 实测参考领先光轴 0.616·ω、光轴落后目标 0.137·ω ⇒ loop_lag_s=0.6 补偿。
-      const double t_lag = training::g_tune.loop_lag_s;
+      // 环路滞后：默认随帧间隔自适应（GPU 后 43 fps ⇒ dt≈0.023 ⇒ t_lag≈0.34 s）。
+      // 20261130_212008：固定 0.6 在 43 fps 下把有效提前量推到 0.31~0.46 s
+      //（需要的是 0.17 s）⇒ 中段严重超前、端点因减速项抵消而显得落后。
+      // loop_lag_s>0 时仍可手动覆盖。
+      double dt_ctl = 0.03;
+      if (training::g_aim.lpf_valid)
+        dt_ctl = std::clamp(
+            std::chrono::duration<double>(timestamp - training::g_aim.lpf_prev_t)
+                .count(),
+            0.005, 0.20);
+      const double alpha_ctl = std::clamp(training::g_gimbal_lpf, 0.05, 1.0);
+      const double kp_ctl = std::max(0.05, training::g_tune.traj_k_yaw);
+      const double t_lag_auto = std::clamp(
+          dt_ctl / (alpha_ctl * kp_ctl) + pp.latency / kp_ctl, 0.10, 0.60);
+      const double t_lag = (training::g_tune.loop_lag_s > 1e-3)
+                               ? training::g_tune.loop_lag_s
+                               : t_lag_auto;
       // 参考外推时长：优先用固定点命中时刻（含云台转动+飞行），否则退回 τ。
       // 伺服参考额外钳到 ref_horizon_max：大误差（如换板/捕获）时不至于把参考甩太远。
       const double t_hit_rel = fs.ok
@@ -371,7 +385,8 @@ namespace training
       // 2 状态时角速度滞后于正弦的真实角速度 ⇒ 加速段提前量不足、减速段过量，
       // 表现为"偏离正前方左右不对称、且随运动方向翻转"。
       const double az_acc = training::g_aim.kf_yaw.c;
-      double lead = daz * t_ff + 0.5 * az_acc * t_ff * t_ff;
+      double lead = daz * t_ff +
+                    0.5 * training::g_tune.lead_acc_scale * az_acc * t_ff * t_ff;
       if (std::abs(daz) < training::g_tune.yaw_ff_min_rate)
         lead = 0.0; // 死区：基本静止时不要提前量
       lead = std::clamp(lead, -training::g_tune.lead_max,
@@ -479,7 +494,7 @@ namespace training
         std::printf("[aim] gy=%+7.2f gp=%+7.2f | pg=(%+5.2f,%+5.2f,%+5.2f) "
                     "pc=(%+5.2f,%+5.2f,%+5.2f) cam_ok=%d | "
                     "azim=%+6.2f baz=%+6.2f azp=%+6.2f lead=%+5.2f elev=%+6.2f drop=%+5.2f off=%+5.1f | "
-                    "cmd=(%+7.2f,%+6.2f) om=%+6.1f°/s tf=%4.0fms th=%4.0fms shoot=%d\n",
+                    "cmd=(%+7.2f,%+6.2f) om=%+6.1f°/s acc=%+.3f tf=%4.0fms th=%4.0fms shoot=%d\n",
                     g_gimbal_yaw * 180.0 / M_PI, g_gimbal_pitch * 180.0 / M_PI,
                     p.x(), p.y(), p.z(),
                     g_target_cam.x(), g_target_cam.y(), g_target_cam.z(),
@@ -491,6 +506,7 @@ namespace training
                     training::g_pitch_offset * 180.0 / M_PI,
                     cmd.yaw * 180.0 / M_PI, cmd.pitch * 180.0 / M_PI,
                     training::g_aim.omega_dbg * 180.0 / M_PI, // 原来漏了弧度→度
+                    training::g_aim.kf_yaw.c,                 // CA 角加速度（标定用）
                     fs.tau_f * 1000.0, (fs.t_hit - t0_s) * 1000.0,
                     cmd.shoot ? 1 : 0);
         std::fflush(stdout);

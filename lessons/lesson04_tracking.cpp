@@ -2,6 +2,8 @@
 #include "debug_flags.hpp"
 #include "ballistics.hpp"
 #include "kalman_cv.hpp"
+#include "aim_state.hpp" // 改动 H3：显示预测用角度 KF（上一帧状态）
+#include "tuning.hpp"
 
 #include <opencv2/calib3d.hpp>
 
@@ -737,9 +739,34 @@ namespace training
     state.spin_active = false;
     state.spin_rate = 0.0;
 
-    Eigen::Vector3d p_pred =
-        use_cv ? state.kf.predict_future(training::g_pred_lead_s)
-               : state.ekf.predict_future(training::g_pred_lead_s);
+    // 改动 H3：显示用预测改用**角度 KF**（与伺服同一信号源），
+    // 不再用位置 KF 的速度外推（位置速度噪声/EMA 滞后会让框拖后或乱跳）。
+    //   az_f = az_kf + d·T + ½·scale·c·T²（世界方位，CA）
+    //   el_f = el_now + bel_kf.d·T          （世界仰角；俯仰相对角速度来自仰角 KF）
+    // 距离用当前位置的模长（慢深度）。
+    Eigen::Vector3d p_pred;
+    {
+      // ★ 20261130_220302 的教训：kf_yaw.a 是"云台 yaw 约定"下的世界方位
+      // （gy 以 −90° 为基准），而 p_world 来自 IMU 世界系，两者相差一个固定旋转；
+      // 直接把 az_kf 当 atan2(p_world) 的方位去重构，预测框会被转到天上。
+      // 正确做法：只用**角度增量**（与坐标系无关）绕 z 轴旋转当前位置。
+      const double T = training::g_pred_lead_s;
+      double daz = 0.0, del = 0.0;
+      if (training::g_aim.kf_yaw.init)
+        daz = training::g_aim.kf_yaw.d * T +
+              0.5 * training::g_tune.lead_acc_scale * training::g_aim.kf_yaw.c * T * T;
+      if (training::g_aim.kf_pitch.init)
+        del = training::g_aim.kf_pitch.d * T;
+      const double h = std::hypot(p_world.x(), p_world.y());
+      const double r = p_world.norm();
+      const double el_now = std::atan2(p_world.z(), h);
+      const double el_f = el_now + del;
+      const double ca = std::cos(daz), sa = std::sin(daz);
+      const double ux = (h > 1e-6) ? (p_world.x() * ca - p_world.y() * sa) / h : 1.0;
+      const double uy = (h > 1e-6) ? (p_world.x() * sa + p_world.y() * ca) / h : 0.0;
+      const double rh = r * std::cos(el_f);
+      p_pred = Eigen::Vector3d{rh * ux, rh * uy, r * std::sin(el_f)};
+    }
     {
       // 速度估计不准时，250 ms 外推会把位置放大成米级跳变；限幅后最坏只是"提前量不足"
       // 旋转模型走的是圆周，位移本来就可能接近直径，不做限幅
@@ -892,8 +919,20 @@ namespace training
               : Eigen::Matrix3d::Identity();
       const Eigen::Vector3d p_g =
           R_c2g_b * p_cam + calibration.camera_to_gimbal_translation;
-      const Eigen::Vector3d v_g =
-          r_gimbal_to_world(imu_q).transpose() * state.velocity;
+      // 改动 H3：准星也用角度 KF——由角速度构造速度（v = ω × r + 垂直项），
+      // 不再用位置速度（EMA 滞后会让准星拖在目标后面）。
+      Eigen::Vector3d v_g;
+      if (training::g_aim.kf_yaw.init)
+      {
+        const double daz = training::g_aim.kf_yaw.d;
+        v_g = Eigen::Vector3d(-daz * p_g.y(), daz * p_g.x(), 0.0);
+        if (training::g_aim.kf_pitch.init)
+          v_g.z() = training::g_aim.kf_pitch.d * p_g.norm();
+      }
+      else
+      {
+        v_g = r_gimbal_to_world(imu_q).transpose() * state.velocity;
+      }
 
       const AimSolution aim = solve_aim(p_g, v_g, pp);
       state.aim_valid = aim.ok;
