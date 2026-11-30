@@ -85,13 +85,20 @@ namespace training
     double lat_cmd_s{0.030};              // 指令下发→云台执行（约一帧，可标定）
     double lat_fire_s{0.020};             // 开火机构延迟（s）
     double lead_scale{1.0};               // 提前量缩放：出现超前振荡时先降它
-    double lead_max{6.0 * M_PI / 180.0};  // 提前量钳位（rad）
+    double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
+                                          // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
+                                          // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）
     double lead_ema_alpha{0.20};          // 提前量 EMA 系数（越小越平滑、越滞后）
     double yaw_ff_min_rate{0.03};         // 视线角速度死区（rad/s，≈1.7°/s）
     double yaw_ff_max_rate{0.785};        // 视线角速度野值上限（rad/s=45°/s，超过视为尖峰丢弃）
+    // 端点冻结开火（可选，0=关闭）：目标在平移、但角速度接近 0（即端点附近）时禁发。
+    // 只影响开火，不改云台指向，因此不会"降速"；代价是端点附近的击发机会减少。
+    double fire_end_freeze_rate{0.0};     // rad/s，建议 0.07（≈4°/s）开启
 
     // ---- 改动 U2：角度 EKF（角度优先架构）----
-    double ang_q_az{0.08};    // 世界方位角速度过程噪声 (rad²/s³)
+    double ang_q_az{0.12};    // 世界方位角速度过程噪声 (rad²/s³)
+                              // 0.08→0.12：端点角速度响应快一点（离线端点误差 1.48→1.39°），
+                              //  代价是噪声略增（巡航误差 0.67→0.64 基本不变）
     double ang_q_el{0.03};    // 相对仰角角速度过程噪声 (rad²/s³)
     double ang_r_az{4.9e-5};  // 方位量测噪声方差 (rad²，≈0.4°)
     double ang_r_el{4.9e-5};  // 仰角量测噪声方差 (rad²，≈0.4°)
@@ -105,6 +112,19 @@ namespace training
     double tau_settle{0.04};        // 到位稳定时间（s）
     double fire_max_flight_s{0.35}; // 超过这个飞行时间视为不可击发（弱模型不盲发）
     double ref_horizon_max{0.25};   // 伺服参考外推的保守上限（s），防止大误差时过冲
+
+    // ---- 改动 F：开火门控（2026-11-30，stepC）----
+    // 旧判据 |cmd−反馈|<0.5° 在匀速跟踪时永远不满足（稳态 cmd−gy = K·e ≈1.7°）⇒ 整轮 0 击发。
+    // 新判据改为"现在开火能不能打中"：
+    double fire_dir_tol_deg{1.0};        // ① 偏航发射方向残差 |fs.yaw| 上限（度）
+    double fire_pitch_res_tol_deg{0.6};  // ② 俯仰残差 |elev+drop−pitch_offset| 上限（度）
+    double fire_conf_tol_deg{0.8};       // ③ 角度 KF 角度不确定度 √P00 上限（度）
+    double fire_cmd_tol_deg{3.0};        // ④ cmd vs 反馈 粗检上限（度，防指令未执行）
+    // 临时测试：固定频率连发（绕过上面 ①~④，只要求"有目标"）。
+    // 仿真器端：空格手射受 projectile.cooldown=0.05 s（20 Hz）限制；
+    // 这里发 15 Hz 请求，经仿真器 FireRateLimiter(10 Hz) 平均后约 10 Hz ≈ 空格的一半。
+    // 置 0 即恢复正式门控。
+    double fire_test_hz{10.0};
   };
   inline Tunables g_tune;
 

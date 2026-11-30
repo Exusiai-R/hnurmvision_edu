@@ -76,6 +76,11 @@ namespace training
     AngleKFState kf_yaw;
     AngleKFState kf_pitch;
     double last_t_hit{0.0};   // 改动 T：上一帧的命中时刻（固定点 warm start）
+    double conf_dbg{0.0};     // 改动 F：开火置信度（角度 KF 角度不确定度，rad）
+    TimePoint last_shot_t{};  // 改动 F：临时连发用的上次击发时刻
+
+    // （v6.2）提前量整形已整体回退到 v5.1 的线性形式：任何"收缩提前量"的做法
+    // 都会让云台在大部分状态滞后（用户实测"云台被降速"）。
 
     // ---- 开火保持 ----
     TimePoint hold_until{};

@@ -16,9 +16,7 @@ namespace training
 
   namespace
   {
-    // 开火角误差阈值。仿真器 gimbal_command_deadband_deg = 0.05°，
-    // 但那是"指令死区"，开火判据要宽一些：0.5° ≈ 5 m 处 44 mm，仍在装甲板内。
-    constexpr double kFireAngleTol = 0.5 * M_PI / 180.0;
+    // 开火判据见 training::g_tune.fire_* （改动 F，2026-11-30）
     // pitch 指令符号。
     // 由仿真器源码推：pitch_bevy = −cmd.pitch，反馈 pitch_deg = −rot.1
     //   ⇒ 反馈 = +指令（yaw 同理，yaw 不取反）
@@ -346,6 +344,10 @@ namespace training
       training::angle_kf_update(kf_pitch, bel, now_s,
                                 training::g_tune.ang_q_el, training::g_tune.ang_r_el);
 
+      // 改动 F：开火置信度 = 角度 KF 的角度不确定度（yaw 世界方位 + pitch 相对仰角）
+      training::g_aim.conf_dbg =
+          std::sqrt(std::max(0.0, kf_yaw.P00 + kf_pitch.P00));
+
       // 环路等效滞后 dt/(αK)：用实测帧间隔
       double dt_ctl = 0.03;
       if (training::g_aim.lpf_valid)
@@ -367,10 +369,21 @@ namespace training
 
       // 角速度限幅（物理上限 45°/s）：速度野值不能把提前角推飞
       const double daz = std::clamp(kf_yaw.d, -0.785, 0.785);
-      const double az_pred = kf_yaw.a + daz * t_ff;
+
+      // ==================== 提前量：v5.1 的线性形式（v6.2 回退）====================
+      // 说明：v6/v6.1 试过"端点整形"（加速度刹车 / 速度因子），实测都会让云台
+      // 在大部分状态下滞后（用户："云台被降速"）；端点过冲问题改由开火侧处理
+      // （见下方火控：fire_end_freeze_rate，可选、默认关闭）。
+      double lead = daz * t_ff;
+      if (std::abs(daz) < training::g_tune.yaw_ff_min_rate)
+        lead = 0.0; // 死区：基本静止时不要提前量
+      lead = std::clamp(lead, -training::g_tune.lead_max,
+                        training::g_tune.lead_max);
+
+      const double az_pred = kf_yaw.a + lead;
       const double el_pred = kf_pitch.a;
 
-      training::g_aim.lead_dbg = daz * t_ff;
+      training::g_aim.lead_dbg = lead;
       training::g_aim.omega_dbg = daz;
       training::g_aim.az_pred_dbg = az_pred - g_gimbal_yaw;
 
@@ -472,7 +485,7 @@ namespace training
                     elev * 180.0 / M_PI, drop * 180.0 / M_PI,
                     training::g_pitch_offset * 180.0 / M_PI,
                     cmd.yaw * 180.0 / M_PI, cmd.pitch * 180.0 / M_PI,
-                    training::g_aim.traj_dbg_omega,
+                    training::g_aim.omega_dbg * 180.0 / M_PI, // 原来漏了弧度→度
                     fs.tau_f * 1000.0, (fs.t_hit - t0_s) * 1000.0,
                     cmd.shoot ? 1 : 0);
         std::fflush(stdout);
@@ -604,17 +617,78 @@ namespace training
         holding = false;
       }
 
-      // 开火门控：云台已收敛（原判据）+ 固定点解收敛、飞行时间可信
-      // （对应 Ran_AutoFire 的 for_a_hit：电机跟上 + 命中解有效；不再盲发）
+      // ==================== 改动 F：开火门控（物理判据）====================
+      // 旧判据 |cmd−反馈| < 0.5° 在匀速跟踪时永远不满足（稳态 cmd−gy = K·e ≈1.7°），
+      // 实测 20261130_001158 整轮 0 次击发。改为直接判断"现在开火能不能打中"：
+      //   ① 偏航：发射方向相对光轴的残差 |fs.yaw|（稳态≈0；瞬态大 ⇒ 不发）
+      //   ② 俯仰：相机系残差 |elev + drop − pitch_offset|（稳态≈0；避开 25° 安装角）
+      //   ③ 置信度：角度 KF 的角度不确定度 √P00（量测失效/发散时不发）
+      //   ④ 伺服粗检：|cmd−反馈| < 3°（防止指令还没执行就发）
+      //   ⑤ 解有效性：固定点收敛、飞行时间在范围内
+      //   ⑥ 可选端点冻结（fire_end_freeze_rate>0 生效）
+      const double fire_tol = training::g_tune.fire_dir_tol_deg * M_PI / 180.0;
+      const bool dir_ok = std::abs(fs.yaw) < fire_tol;
+
+      const double pitch_res = std::abs(elev + drop - training::g_pitch_offset);
+      const bool pitch_ok =
+          pitch_res < training::g_tune.fire_pitch_res_tol_deg * M_PI / 180.0;
+
+      const bool conf_ok =
+          training::g_aim.conf_dbg <
+          training::g_tune.fire_conf_tol_deg * M_PI / 180.0;
+
       const double dyaw = std::remainder(cmd.yaw - g_gimbal_yaw, 2.0 * M_PI);
       const double dpitch = cmd.pitch - g_gimbal_pitch;
-      const bool aim_ok =
-          std::abs(dyaw) < kFireAngleTol && std::abs(dpitch) < kFireAngleTol;
+      const double cmd_tol = training::g_tune.fire_cmd_tol_deg * M_PI / 180.0;
+      const bool cmd_ok = std::abs(dyaw) < cmd_tol && std::abs(dpitch) < cmd_tol;
+
       const bool sol_ok = fs.ok && fs.converged && fs.tau_f > 0.02 &&
                           fs.tau_f < training::g_tune.fire_max_flight_s;
-      // 发射方向与当前指向一致（偏航残差；俯仰用 cmd/gp 判据，避免安装角混算）
-      const bool dir_ok = std::abs(fs.yaw) < 1.5 * M_PI / 180.0;
-      cmd.shoot = aim_ok && sol_ok && dir_ok;
+
+      const double freeze_rate = training::g_tune.fire_end_freeze_rate;
+      const bool end_freeze = freeze_rate > 1e-6 &&
+                              training::g_motion == 1 &&
+                              std::abs(training::g_aim.omega_dbg) < freeze_rate;
+
+      cmd.shoot = dir_ok && pitch_ok && conf_ok && cmd_ok && sol_ok && !end_freeze;
+
+      // 临时测试：固定频率连发（fire_test_hz>0 时绕过 ①~④，只要求有目标/有解）
+      const double test_hz = training::g_tune.fire_test_hz;
+      if (test_hz > 1e-3)
+      {
+        const auto now_tp = std::chrono::steady_clock::now();
+        auto &last = training::g_aim.last_shot_t;
+        const bool first = (last.time_since_epoch().count() == 0);
+        const double dt_shot = first ? 1.0
+                                     : std::chrono::duration<double>(now_tp - last).count();
+        if (first || dt_shot > 1.0 / test_hz)
+        {
+          cmd.shoot = fs.ok; // 只要求有有效解，不再看角度/置信度
+          last = now_tp;
+        }
+        else
+        {
+          cmd.shoot = false;
+        }
+      }
+
+      // 改动 F：门控打点——一眼看出是哪一条挡住了开火
+      if (training::dbg::aim)
+      {
+        static int nf = 0;
+        if (++nf % 15 == 0)
+        {
+          std::printf("[fire] dir=%d(%.2f°) pitch=%d(%.2f°) conf=%d(%.2f°) "
+                      "cmd=%d(%.2f°) sol=%d freeze=%d -> shoot=%d\n",
+                      dir_ok ? 1 : 0, fs.yaw * 180.0 / M_PI,
+                      pitch_ok ? 1 : 0, pitch_res * 180.0 / M_PI,
+                      conf_ok ? 1 : 0, training::g_aim.conf_dbg * 180.0 / M_PI,
+                      cmd_ok ? 1 : 0, std::abs(dyaw) * 180.0 / M_PI,
+                      sol_ok ? 1 : 0, end_freeze ? 1 : 0,
+                      cmd.shoot ? 1 : 0);
+          std::fflush(stdout);
+        }
+      }
 
       if (cmd.shoot && !holding)
       {
