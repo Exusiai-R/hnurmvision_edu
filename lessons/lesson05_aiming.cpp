@@ -367,7 +367,11 @@ namespace training
       // 说明：v6/v6.1 试过"端点整形"（加速度刹车 / 速度因子），实测都会让云台
       // 在大部分状态下滞后（用户："云台被降速"）；端点过冲问题改由开火侧处理
       // （见下方火控：fire_end_freeze_rate，可选、默认关闭）。
-      double lead = daz * t_ff;
+      // 改动 H2：CA 模型的提前量 = d·T + ½·c·T²（角加速度来自角度 KF 的第三状态）。
+      // 2 状态时角速度滞后于正弦的真实角速度 ⇒ 加速段提前量不足、减速段过量，
+      // 表现为"偏离正前方左右不对称、且随运动方向翻转"。
+      const double az_acc = training::g_aim.kf_yaw.c;
+      double lead = daz * t_ff + 0.5 * az_acc * t_ff * t_ff;
       if (std::abs(daz) < training::g_tune.yaw_ff_min_rate)
         lead = 0.0; // 死区：基本静止时不要提前量
       lead = std::clamp(lead, -training::g_tune.lead_max,
@@ -599,7 +603,7 @@ namespace training
       valid = true;
     }
 
-    // 开火期间"锁角"（已实施改动H）：命中瞬间靶车会短暂消失/换板
+    // 开火期间"锁角"：命中瞬间靶车会短暂消失/换板，若继续追会让云台狂抖。
     // shoot 后 kHoldAfterFire 秒内保持上一帧指令，不更新。
     {
       auto &hold_until = training::g_aim.hold_until;
@@ -610,7 +614,7 @@ namespace training
       const auto now_tp = std::chrono::steady_clock::now();
       if (holding && now_tp < hold_until)
       {
-        // 改动 H：锁角期间不再冻结指令，按角度 KF 的角速度继续旋转。
+        // 改动 H：锁角期间不再冻结，按角度 KF 的角速度继续旋转。
         // 原来 150 ms 内指令完全不动，连发（~10 Hz）时云台几乎一直冻结 ⇒ 一顿一顿。
         const auto hold_t0 = hold_until - std::chrono::milliseconds(150);
         const double dt_lock =
