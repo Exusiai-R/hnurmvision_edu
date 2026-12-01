@@ -26,3 +26,4 @@
 
 # onnxruntime
 /third_party/onnxruntime/
+/third_party/onnxruntime_cpu_bak_20261130_193043
