@@ -22,6 +22,16 @@ target_include_directories(training_io PUBLIC include io ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(training_io Eigen3::Eigen yaml-cpp ${OpenCV_LIBS})
 ament_target_dependencies(training_io rclcpp sensor_msgs tf2_msgs hnurm_interfaces)
 target_compile_options(training_io PRIVATE -Wall -Wextra -Wpedantic)
+
+add_library(lesson_modules STATIC
+  lessons/modules/aim_ballistic/aim_ballistic.cpp
+  lessons/modules/aim_servo/aim_servo.cpp
+  lessons/modules/aim_fire/aim_fire.cpp
+  lessons/modules/aim_debug/aim_debug.cpp)
+target_include_directories(lesson_modules PUBLIC lessons/modules)
+target_link_libraries(lesson_modules PUBLIC training_io)
+target_compile_options(lesson_modules PRIVATE -Wall -Wextra)
+
 add_library(training_lessons lessons/lesson02_io.cpp
  lessons/lesson03_detection.cpp lessons/lesson04_tracking.cpp
  lessons/lesson05_aiming.cpp)
@@ -35,7 +45,9 @@ target_link_libraries(training_lessons PUBLIC ${ONNXRUNTIME_ROOT}/lib/libonnxrun
 
 # 让 build/training 运行时能找到 .so（否则要手动设 LD_LIBRARY_PATH
 
- target_link_libraries(training_lessons PUBLIC training_io)
+target_link_libraries(training_lessons PUBLIC training_io)
+target_link_libraries(training_lessons PUBLIC lesson_modules)
+
 add_executable(training src/main.cpp)
 set_target_properties(training PROPERTIES BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib")
 target_link_libraries(training PRIVATE training_lessons)

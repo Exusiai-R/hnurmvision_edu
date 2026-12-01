@@ -919,19 +919,18 @@ namespace training
               : Eigen::Matrix3d::Identity();
       const Eigen::Vector3d p_g =
           R_c2g_b * p_cam + calibration.camera_to_gimbal_translation;
-      // 改动 H3：准星也用角度 KF——由角速度构造速度（v = ω × r + 垂直项），
-      // 不再用位置速度（EMA 滞后会让准星拖在目标后面）。
-      Eigen::Vector3d v_g;
-      if (training::g_aim.kf_yaw.init)
+      // 准星速度：以**位置速度**为主（20261130_230410 实测：换成 ω×r 后
+      // 准星误差 3.64°→6.32°，四个象限都朝运动方向偏 5~7.5° = 系统性超前）。
+      // 位置速度有 EMA 滞后但误差小；角度速率只做小幅修正（0=纯位置速度）。
+      Eigen::Vector3d v_g = r_gimbal_to_world(imu_q).transpose() * state.velocity;
+      const double aim_angle_blend = 0.0; // 0..1，可调；准星仅为显示
+      if (aim_angle_blend > 1e-3 && training::g_aim.kf_yaw.init)
       {
         const double daz = training::g_aim.kf_yaw.d;
-        v_g = Eigen::Vector3d(-daz * p_g.y(), daz * p_g.x(), 0.0);
+        Eigen::Vector3d v_ang(-daz * p_g.y(), daz * p_g.x(), 0.0);
         if (training::g_aim.kf_pitch.init)
-          v_g.z() = training::g_aim.kf_pitch.d * p_g.norm();
-      }
-      else
-      {
-        v_g = r_gimbal_to_world(imu_q).transpose() * state.velocity;
+          v_ang.z() = training::g_aim.kf_pitch.d * p_g.norm();
+        v_g = (1.0 - aim_angle_blend) * v_g + aim_angle_blend * v_ang;
       }
 
       const AimSolution aim = solve_aim(p_g, v_g, pp);
