@@ -23,3 +23,6 @@
 
 # Local simulation diagnostics
 /simulation/outputs/
+
+# onnxruntime
+/third_party/onnxruntime/
