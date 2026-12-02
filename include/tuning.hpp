@@ -96,7 +96,7 @@ namespace training
     double lead_scale{1.0};               // 提前量缩放：出现超前振荡时先降它
     // stepE Rbest：0.15→0.3，回到 2026-11-30_222052（dps 29.8）的 scale。
     // 该轮实测：eff 0.177、相位差 0.404/0.217、acc std 0.284、命中 600 发 229 中（dps 29.8）。
-    double lead_acc_scale{0.3};
+    double lead_acc_scale{0.30};
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）
@@ -147,7 +147,7 @@ namespace training
     // 仿真器端：空格手射受 projectile.cooldown=0.05 s（20 Hz）限制；
     // 这里发 15 Hz 请求，经仿真器 FireRateLimiter(10 Hz) 平均后约 10 Hz ≈ 空格的一半。
     // 置 0 即恢复正式门控。
-    double fire_test_hz{10.0};
+    double fire_test_hz{1000.0};
   };
   inline Tunables g_tune;
 
