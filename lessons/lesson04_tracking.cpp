@@ -257,6 +257,7 @@ namespace training
     // 本帧没有有效观测时的统一降级（检测为空/PnP 失败）
     const auto degrade = [&state]() -> std::optional<Target>
     {
+      state.vehicle.reset(); // P1：丢目标时清整车跟踪器，避免复用旧中心
       state.selected_idx = -1; // 本帧没有真正选中任何板（日志据此判断）
       if (state.phase == TrackingState::Phase::kTracking ||
           state.phase == TrackingState::Phase::kTempLost)
@@ -471,6 +472,9 @@ namespace training
         return degrade();
     }
     const Eigen::Vector3d p_world(to_world(p_cam, calibration, imu_q));
+    Eigen::Matrix3d R_meas = Eigen::Matrix3d::Identity();
+    double armor_yaw_hint = 0.0;
+    bool armor_yaw_valid = false;
 
     //   相机系：x/y 横向、z 深度 -> 对角阵
     //   再旋转到世界系：R_world = M·R_cam·Mᵀ，M = R_g2w·R_c2g
@@ -513,8 +517,34 @@ namespace training
 
       // 两个滤波器都要给各向异性 R：CV 现在是"静止 + 平移"的主滤波器，
       // 只在对比开关打开时才设 R 会让它退化成标量噪声。
-      state.kf.set_R(M * R_cam * M.transpose() * inflate * inflate);
-      state.ekf.set_R(M * R_cam * M.transpose() * inflate * inflate);
+      R_meas = M * R_cam * M.transpose() * inflate * inflate;
+      state.kf.set_R(R_meas);
+      state.ekf.set_R(R_meas);
+
+      // P1：从选中板的 PnP 旋转取“板法向”的世界方位，作为整车 yaw 初值。
+      // 可见板的法向应朝向相机；用 -p_world 判断方向，避免 PnP z 轴反向。
+      try
+      {
+        cv::Mat Rmat;
+        cv::Rodrigues(rvec, Rmat);
+        Eigen::Matrix3d R_armor_cam;
+        for (int r = 0; r < 3; ++r)
+          for (int cix = 0; cix < 3; ++cix)
+            R_armor_cam(r, cix) = Rmat.at<double>(r, cix);
+        Eigen::Vector3d n = (r_gimbal_to_world(imu_q) * R_c2g * R_armor_cam).col(2);
+        n.z() = 0.0;
+        if (n.head<2>().norm() > 1e-6)
+        {
+          n.normalize();
+          if (n.dot(-p_world) < 0.0) n = -n;
+          armor_yaw_hint = std::atan2(n.y(), n.x());
+          armor_yaw_valid = true;
+        }
+      }
+      catch (const cv::Exception &)
+      {
+        armor_yaw_valid = false;
+      }
     }
 
     // 4. 选板
@@ -698,6 +728,38 @@ namespace training
         else
           state.vel_ema = 0.75 * state.vel_ema + 0.25 * v_kf;
         state.velocity = state.vel_ema;
+      }
+    }
+
+    // P1：整车 9 状态跟踪器（单板 freeze；feature flag）
+    if (training::g_tune.use_vehicle_tracker && armor_yaw_valid)
+    {
+      if (!state.vehicle.initialized())
+      {
+        state.vehicle.init(p_world, armor_yaw_hint,
+                           training::g_tune.vehicle_radius, R_meas);
+      }
+      else
+      {
+        state.vehicle.predict(dt);
+        state.vehicle.update(p_world, R_meas);
+      }
+      if (state.vehicle.initialized())
+      {
+        state.position = state.vehicle.best_armor_position();
+        state.velocity = state.vehicle.best_armor_velocity();
+        static int p1_log_n = 0;
+        if (++p1_log_n % 15 == 0)
+        {
+          const Eigen::Vector3d c = state.vehicle.center();
+          const Eigen::Vector3d v = state.vehicle.velocity();
+          std::printf("[p1] c=(%+.2f,%+.2f,%+.2f) v=(%+.2f,%+.2f,%+.2f) yaw=%+.1f w=%+.2f r=%.2f idx=%d\n",
+                      c.x(), c.y(), c.z(), v.x(), v.y(), v.z(),
+                      state.vehicle.yaw() * 180.0 / M_PI,
+                      state.vehicle.omega(), state.vehicle.radius(),
+                      state.vehicle.last_index());
+          std::fflush(stdout);
+        }
       }
     }
 

@@ -148,6 +148,9 @@ namespace training
     // 这里发 15 Hz 请求，经仿真器 FireRateLimiter(10 Hz) 平均后约 10 Hz ≈ 空格的一半。
     // 置 0 即恢复正式门控。
     double fire_test_hz{1000.0};
+    // P1: 整车 9 状态跟踪器（单板 freeze；部署版默认启用；A/B 时改 false）
+    bool use_vehicle_tracker{true};
+    double vehicle_radius{0.20};
   };
   inline Tunables g_tune;
 
