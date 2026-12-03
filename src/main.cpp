@@ -857,6 +857,20 @@ int main(int argc, char **argv)
       // 写回
       // 状态只由 lesson4 更新
       // main 不直接写入 TrackingState 字段
+      // X3.3：TEMP_LOST 时给候选板做无状态车辆编号分类，供 l4 重捕获门使用
+      if (mode == training::DetMode::kArmor &&
+          tracking.phase == training::TrackingState::Phase::kTempLost &&
+          vehicle_id_deploy.ready())
+      {
+        for (auto &dd : detections)
+        {
+          const auto cr = vehicle_id_deploy.classify(input->image, dd);
+          dd.vehicle_id = cr.raw_id;
+          dd.vehicle_id_conf = cr.conf;
+          dd.vehicle_id_valid = cr.raw_id != 0 && cr.conf >= 0.5F;
+        }
+      }
+
       // lesson4 目标跟踪
       const auto target{training::lesson04_tracking(detections,
                                                     mode,

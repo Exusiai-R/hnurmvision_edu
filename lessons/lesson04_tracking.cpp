@@ -143,19 +143,25 @@ namespace training
     // 本帧没有有效观测时的统一降级（检测为空/PnP 失败）
     const auto degrade = [&state]() -> std::optional<Target>
     {
-      state.vehicle.reset();   // P1：丢目标时清整车跟踪器，避免复用旧中心
       state.selected_idx = -1; // 本帧没有真正选中任何板（日志据此判断）
       if (state.phase == TrackingState::Phase::kTracking ||
           state.phase == TrackingState::Phase::kTempLost)
       {
         if (++state.lost_frames > kTempLostMax)
+        {
           state.phase = TrackingState::Phase::kLost;
+          state.vehicle.reset(); // 真丢失才清整车跟踪器
+          state.same_target_frames = 0;
+        }
         else
-          state.phase = TrackingState::Phase::kTempLost;
+        {
+          state.phase = TrackingState::Phase::kTempLost; // 保留 P1 中心，供重捕获
+        }
       }
       else
       {
         state.phase = TrackingState::Phase::kLost;
+        state.vehicle.reset();
         state.same_target_frames = 0;
       }
       state.has_pred = false;
@@ -229,6 +235,14 @@ namespace training
       if (global_idx < 0)
         return std::nullopt;
 
+      // X3.3：TEMP_LOST 重捕获时，候选板必须和已确认车辆编号一致
+      if (state.vehicle_id_confirmed_valid && lock_idx >= 0)
+      {
+        const auto &ld = detections[static_cast<size_t>(lock_idx)];
+        if (ld.vehicle_id_valid && ld.vehicle_id != state.vehicle_id_confirmed)
+          lock_idx = -1;
+      }
+
       if (state.lock_class_id < 0)
       {
         // 还没上锁：直接用全局最优，并立刻上锁
@@ -252,6 +266,12 @@ namespace training
         ++state.lock_miss;
         const Detection &gd{detections[static_cast<size_t>(global_idx)]};
         const int gid{gd.class_id};
+        // X3.3：TEMP_LOST 重捕获只接受同一车辆编号；unknown 不确认换板
+        if (state.vehicle_id_confirmed_valid)
+        {
+          if (!gd.vehicle_id_valid || gd.vehicle_id != state.vehicle_id_confirmed)
+            return degrade();
+        }
         const cv::Point2f gpx{center_of(gd.corners.data())};
         const double gwx{std::max(static_cast<double>(gd.box.width), 8.0)};
         // 候选的身份同样是**位置**：与上一帧候选中心足够近才算同一块
