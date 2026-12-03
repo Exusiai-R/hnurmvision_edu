@@ -23,6 +23,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <array>
 
 namespace training::vehicle_id
 {
@@ -34,21 +35,54 @@ namespace training::vehicle_id
     const char *src{"none"}; // dnn / ocr / vote
   };
 
-  inline cv::Mat warp_armor(const cv::Mat &image, const Detection &d,
-                            int width = 128, int height = 64)
+  // 严格物理尺寸：小板 135x125 mm，大板 225x125 mm。
+  // 四角 -> 物理矩形，margin 也按 mm，不再用图像百分比。
+  inline cv::Mat warp_quad(const cv::Mat &image,
+                           const std::array<cv::Point2f, 4> &quad,
+                           bool large_armor,
+                           double px_per_mm, double pad_mm)
   {
-    if (image.empty() || width <= 0 || height <= 0)
+    if (image.empty())
       return {};
+    const double W_mm = large_armor ? 225.0 : 135.0;
+    const double H_mm = 125.0;
+    const int pw = std::max(16, static_cast<int>(std::lround(W_mm * px_per_mm)));
+    const int ph = std::max(16, static_cast<int>(std::lround(H_mm * px_per_mm)));
+    const int pad = std::max(0, static_cast<int>(std::lround(pad_mm * px_per_mm)));
     const cv::Point2f dst[4] = {
-        {0.F, 0.F},
-        {static_cast<float>(width - 1), 0.F},
-        {static_cast<float>(width - 1), static_cast<float>(height - 1)},
-        {0.F, static_cast<float>(height - 1)}};
-    cv::Mat M = cv::getPerspectiveTransform(d.corners.data(), dst);
+        {static_cast<float>(pad), static_cast<float>(pad)},
+        {static_cast<float>(pad + pw), static_cast<float>(pad)},
+        {static_cast<float>(pad + pw), static_cast<float>(pad + ph)},
+        {static_cast<float>(pad), static_cast<float>(pad + ph)}};
+    const cv::Mat M = cv::getPerspectiveTransform(quad.data(), dst);
     cv::Mat out;
-    cv::warpPerspective(image, out, M, cv::Size(width, height), cv::INTER_LINEAR,
-                        cv::BORDER_REPLICATE);
+    cv::warpPerspective(image, out, M, cv::Size(pw + 2 * pad, ph + 2 * pad),
+                        cv::INTER_LINEAR, cv::BORDER_REPLICATE);
     return out;
+  }
+
+  // 默认 bbox：原数据/模型的关键点顺序有 mirror/start 置换，不能直接当
+  // TL/TR/BR/BL；bbox 是完整的板区域，数字不会被关键点四边形切掉。
+  inline cv::Mat warp_armor(const cv::Mat &image, const Detection &d,
+                            double px_per_mm = 2.0, double pad_mm = 6.0,
+                            bool use_box = true)
+  {
+    if (image.empty())
+      return {};
+    std::array<cv::Point2f, 4> src{};
+    if (use_box)
+    {
+      const auto &b = d.box;
+      src = {cv::Point2f(b.x, b.y),
+             cv::Point2f(b.x + b.width, b.y),
+             cv::Point2f(b.x + b.width, b.y + b.height),
+             cv::Point2f(b.x, b.y + b.height)};
+    }
+    else
+    {
+      src = d.corners;
+    }
+    return warp_quad(image, src, d.large_armor, px_per_mm, pad_mm);
   }
 
   inline bool save_sample(const cv::Mat &image, const Detection &d,
@@ -72,9 +106,27 @@ namespace training::vehicle_id
       return false;
     last_frame = frame;
 
-    const cv::Mat warp = warp_armor(image, d);
+    bool small_only = true;
+    if (const char *e = std::getenv("ARMOR_ID_SMALL_ONLY"))
+      small_only = std::atoi(e) != 0;
+    if (small_only && d.large_armor)
+      return false;
+
+    bool use_box = true;
+    if (const char *e = std::getenv("ARMOR_ID_CROP_SRC"))
+      use_box = std::string(e) != "corners";
+
+    double px_per_mm = 2.0, pad_mm = 6.0;
+    if (const char *e = std::getenv("ARMOR_ID_PX_PER_MM"))
+      px_per_mm = std::clamp(std::atof(e), 0.5, 10.0);
+    if (const char *e = std::getenv("ARMOR_ID_PAD_MM"))
+      pad_mm = std::clamp(std::atof(e), 0.0, 30.0);
+
+    const cv::Mat warp = warp_armor(image, d, px_per_mm, pad_mm, use_box);
     if (warp.empty())
       return false;
+    const double W_mm = d.large_armor ? 225.0 : 135.0;
+    const double H_mm = 125.0;
 
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -102,6 +154,14 @@ namespace training::vehicle_id
       js << '[' << d.corners[static_cast<size_t>(i)].x << ',' << d.corners[static_cast<size_t>(i)].y << ']';
     }
     js << "],\"selected_idx\":" << selected_idx
+       << ",\"plate_w_mm\":" << W_mm
+       << ",\"plate_h_mm\":" << H_mm
+       << ",\"px_per_mm\":" << px_per_mm
+       << ",\"pad_mm\":" << pad_mm
+       << ",\"rect_w\":" << warp.cols
+       << ",\"rect_h\":" << warp.rows
+       << ",\"small_only\":" << (small_only ? 1 : 0)
+       << ",\"crop_src\":\"" << (use_box ? "box" : "corners") << "\""
        << ",\"vehicle_id_src\":\"dnn\"}\n";
 
     std::lock_guard<std::mutex> lock(mu);
