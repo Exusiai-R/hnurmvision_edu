@@ -424,7 +424,10 @@ namespace training
         << ",\"reproj_px\":" << err_px
         << ",\"cov_diag\":[" << R_meas(0, 0) << ',' << R_meas(1, 1) << ',' << R_meas(2, 2) << ']'
         << ",\"armor_yaw_valid\":" << (armor_yaw_valid ? 1 : 0)
-        << ",\"armor_yaw_deg\":" << (armor_yaw_hint * 180.0 / M_PI);
+        << ",\"armor_yaw_deg\":" << (armor_yaw_hint * 180.0 / M_PI)
+        << ",\"vehicle_id\":" << d.class_id
+        << ",\"vehicle_id_valid\":" << ((d.class_id >= 1 && d.class_id <= 5) ? 1 : 0)
+        << ",\"vehicle_id_src\":\"dnn\"";
       training::g_pipeline_trace.write("observe", timestamp, f.str());
     }
 

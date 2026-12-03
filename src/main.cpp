@@ -4,6 +4,7 @@
 #include "ballistics.hpp" // g_ballistics_drag / g_gimbal_yaw
 #include "debug_flags.hpp"
 #include "sim_truth.hpp"
+#include "vehicle_id_capture.hpp"
 
 #include <opencv2/calib3d.hpp> // cv::projectPoints（画蓝准星要用）
 #include <opencv2/highgui.hpp>
@@ -843,6 +844,16 @@ int main(int argc, char **argv)
                                                     input->imu_q,
                                                     calibration,
                                                     tracking)};
+
+      // X1：车辆编号数据采集（默认关闭；设 ARMOR_ID_DATASET_DIR 开启）
+      if (const char *vid_dir = std::getenv("ARMOR_ID_DATASET_DIR");
+          vid_dir && *vid_dir && tracking.selected_idx >= 0 &&
+          tracking.selected_idx < static_cast<int>(detections.size()))
+      {
+        training::vehicle_id::save_sample(
+            input->image, detections[static_cast<size_t>(tracking.selected_idx)],
+            input->timestamp, tracking.selected_idx, vid_dir);
+      }
 
       // 写入det_log
       if (det_log_ok)
