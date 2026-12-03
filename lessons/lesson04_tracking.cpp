@@ -3,6 +3,9 @@
 #include "ballistics.hpp"
 #include "kalman_cv.hpp"
 #include "aim_state.hpp" // 改动 H3：显示预测用角度 KF（上一帧状态）
+#include "pipeline_trace.hpp"
+#include "l4_frames/l4_frames.hpp"
+#include "l4_observe/l4_observe.hpp"
 #include "tuning.hpp"
 
 #include <opencv2/calib3d.hpp>
@@ -12,6 +15,7 @@
 #include <deque>
 #include <cmath>
 #include <cstdio>
+#include <sstream>
 #include <vector>
 
 namespace training
@@ -120,124 +124,6 @@ namespace training
     cv::Point2f center_of(const cv::Point2f c[4])
     {
       return (c[0] + c[1] + c[2] + c[3]) * 0.25F;
-    }
-    // 装甲板 4 角（板中心为原点，z=0），顺序与 Detection::corners 一致：
-    // 左上、右上、右下、左下
-    std::vector<cv::Point3f> object_points(bool large)
-    {
-      const float W = static_cast<float>(large ? kLargeW : kSmallW) * 0.5F;
-      const float H = static_cast<float>(kArmorH) * 0.5F;
-      return {{-W, -H, 0.F}, {W, -H, 0.F}, {W, H, 0.F}, {-W, H, 0.F}};
-    }
-    double reproj_error(const std::vector<cv::Point3f> &obj,
-                        const std::vector<cv::Point2f> &img,
-                        const cv::Vec3d &rvec, const cv::Vec3d &tvec,
-                        const cv::Mat &K, const cv::Mat &D)
-    {
-      std::vector<cv::Point2f> proj;
-      cv::projectPoints(obj, rvec, tvec, K, D, proj);
-      double s = 0.0;
-      for (size_t i = 0; i < proj.size(); ++i)
-        s += cv::norm(proj[i] - img[i]);
-      return s / static_cast<double>(proj.size());
-    }
-    // 对单块板做PnP：返回是否成功
-    bool solve_armor(const Detection &d,
-                     const CameraCalibration &cal,
-                     cv::Vec3d &rvec,
-                     cv::Vec3d &tvec,
-                     double &err_px)
-    {
-      const auto obj = object_points(d.large_armor);
-      std::vector<cv::Point2f> img(d.corners.begin(), d.corners.end());
-      const cv::Mat K = cal.matrix;
-      const cv::Mat D = cal.distortion.empty() ? cv::Mat() : cal.distortion;
-      std::vector<cv::Vec3d> rvecs, tvecs;
-      try
-      {
-        cv::solvePnPGeneric(obj, img, K, D, rvecs, tvecs, false, cv::SOLVEPNP_IPPE);
-      }
-      catch (const cv::Exception &)
-      {
-        return false;
-      }
-      if (rvecs.empty())
-        return false;
-      // 双解消歧当前关闭：只按重投影误差选最小（见文档"已知问题"）
-      double best{1e9};
-      bool found{false};
-
-      for (size_t i = 0; i < rvecs.size(); ++i)
-      {
-        if (tvecs[i][2] <= 0.0)
-          continue;
-
-        const double e = reproj_error(obj, img, rvecs[i], tvecs[i], K, D);
-        if (e > kMaxReprojPx)
-          continue;
-
-        if (e < best)
-        {
-          best = e;
-          rvec = rvecs[i];
-          tvec = tvecs[i];
-          found = true;
-        }
-      }
-
-      if (!found)
-        return false;
-      err_px = best;
-      return true;
-    }
-    // 相机系 -> 云台系 -> 世界系
-    // 云台系 → 世界系（模式可选，见 training::g_g2w_mode）
-    Eigen::Matrix3d r_gimbal_to_world(const Eigen::Quaterniond &imu_q)
-    {
-      const Eigen::Matrix3d R = imu_q.toRotationMatrix();
-      switch (training::g_g2w_mode)
-      {
-      case 0:
-        return R;
-      case 2:
-      case 3:
-      {
-        const double off = (training::g_g2w_mode == 2 ? 1.0 : -1.0) * M_PI / 2;
-        Eigen::Matrix3d Rz = Eigen::Matrix3d::Identity();
-        Rz(0, 0) = std::cos(off);
-        Rz(0, 1) = -std::sin(off);
-        Rz(1, 0) = std::sin(off);
-        Rz(1, 1) = std::cos(off);
-        return Rz * R;
-      }
-      case 1:
-      default:
-        return R.transpose();
-      }
-    }
-
-    Eigen::Vector3d to_world(const Eigen::Vector3d &p_cam,
-                             const CameraCalibration &cal,
-                             const Eigen::Quaterniond &imu_q)
-    {
-      Eigen::Matrix3d R_c2g = Eigen::Matrix3d::Identity();
-      Eigen::Vector3d t_c2g = Eigen::Vector3d::Zero();
-      if (cal.camera_to_gimbal.rows() == 3 && cal.camera_to_gimbal.cols() == 3)
-        R_c2g = cal.camera_to_gimbal;
-      t_c2g = cal.camera_to_gimbal_translation;
-      const Eigen::Vector3d p_gimbal = R_c2g * p_cam + t_c2g;
-      return r_gimbal_to_world(imu_q) * p_gimbal;
-    }
-    // 世界系 -> 相机系（用于标注预测框）
-    Eigen::Vector3d to_camera(const Eigen::Vector3d &p_world,
-                              const CameraCalibration &cal,
-                              const Eigen::Quaterniond &imu_q)
-    {
-      const Eigen::Matrix3d R_c2g = cal.camera_to_gimbal;
-      const Eigen::Vector3d t_c2g = cal.camera_to_gimbal_translation;
-      const Eigen::Matrix3d R_g2w = r_gimbal_to_world(imu_q);
-      const Eigen::Vector3d p_gimbal = R_g2w.transpose() * p_world;
-      return R_c2g.transpose() * (p_gimbal - t_c2g);
     }
   } // namespace
 
@@ -426,7 +312,7 @@ namespace training
     // 2. PnP解算
     cv::Vec3d rvec, tvec;
     double err_px{0.0};
-    if (!solve_armor(d, calibration, rvec, tvec, err_px))
+    if (!l4_observe::solve_armor(d, calibration, rvec, tvec, err_px))
       return degrade(); // PnP 失败返回本帧无有效观测
 
     // 3. 坐标变换
@@ -471,81 +357,75 @@ namespace training
       if (d_mono > 0.1 && (d_pnp > kDistRatioMax * d_mono || d_pnp < kDistRatioMin * d_mono))
         return degrade();
     }
-    const Eigen::Vector3d p_world(to_world(p_cam, calibration, imu_q));
+    const Eigen::Vector3d p_world(l4_frames::to_world(p_cam, calibration, imu_q));
     Eigen::Matrix3d R_meas = Eigen::Matrix3d::Identity();
     double armor_yaw_hint = 0.0;
     bool armor_yaw_valid = false;
 
-    //   相机系：x/y 横向、z 深度 -> 对角阵
-    //   再旋转到世界系：R_world = M·R_cam·Mᵀ，M = R_g2w·R_c2g
+    // 云台快速转动时，imu 四元数与图像时刻不同步，世界系位置会额外摆动。
+    // 用"相对上一帧的转角"放大量测噪声，让滤波器自动降低对这类帧的信任。
+    double inflate = 1.0;
+    if (state.has_prev_q)
     {
-      const double fx = calibration.matrix.at<double>(0, 0);
-      const double W = d.large_armor ? kLargeW : kSmallW;
-      const double Z = std::max(p_cam.z(), 0.05); // 用深度，不用模长
+      const double dq = state.prev_q.angularDistance(imu_q); // rad，两帧转角
+      const double dtq =
+          std::max(std::chrono::duration<double>(timestamp - state.prev_q_stamp).count(), 1e-3);
+      const double rate = dq / dtq;                     // rad/s
+      inflate = 1.0 + std::clamp(rate / 2.0, 0.0, 8.0); // 2 rad/s 起明显放大
+    }
+    state.prev_q = imu_q;
+    state.prev_q_stamp = timestamp;
+    state.has_prev_q = true;
 
-      double sig_lat = Z * kCornerNoisePx / fx;
-      double sig_dep = Z * Z * kCornerNoisePx / (fx * W);
-      sig_lat = std::clamp(sig_lat, kSigLatMin, kSigLatMax);
-      sig_dep = std::clamp(sig_dep, kSigDepMin, kSigDepMax);
+    // 两个滤波器都要给各向异性 R：CV 现在是"静止 + 平移"的主滤波器，
+    // 只在对比开关打开时才设 R 会让它退化成标量噪声。
+    R_meas = l4_observe::measurement_covariance(d, p_cam, calibration, imu_q, inflate);
+    state.kf.set_R(R_meas);
+    state.ekf.set_R(R_meas);
 
-      Eigen::Matrix3d R_cam = Eigen::Matrix3d::Zero();
-      R_cam(0, 0) = sig_lat * sig_lat;
-      R_cam(1, 1) = sig_lat * sig_lat;
-      R_cam(2, 2) = sig_dep * sig_dep;
-
+    // P1：从选中板的 PnP 旋转取“板法向”的世界方位，作为整车 yaw 初值。
+    // 可见板的法向应朝向相机；用 -p_world 判断方向，避免 PnP z 轴反向。
+    try
+    {
+      cv::Mat Rmat;
+      cv::Rodrigues(rvec, Rmat);
+      Eigen::Matrix3d R_armor_cam;
+      for (int r = 0; r < 3; ++r)
+        for (int cix = 0; cix < 3; ++cix)
+          R_armor_cam(r, cix) = Rmat.at<double>(r, cix);
       const Eigen::Matrix3d R_c2g =
           (calibration.camera_to_gimbal.rows() == 3 &&
            calibration.camera_to_gimbal.cols() == 3)
               ? calibration.camera_to_gimbal
               : Eigen::Matrix3d::Identity();
-      const Eigen::Matrix3d M = imu_q.toRotationMatrix() * R_c2g;
-
-      // 云台快速转动时，imu 四元数与图像时刻不同步，世界系位置会额外摆动。
-      // 用"相对上一帧的转角"放大量测噪声，让滤波器自动降低对这类帧的信任。
-      double inflate = 1.0;
-      if (state.has_prev_q)
+      Eigen::Vector3d n = (l4_frames::r_gimbal_to_world(imu_q) * R_c2g * R_armor_cam).col(2);
+      n.z() = 0.0;
+      if (n.head<2>().norm() > 1e-6)
       {
-        const double dq = state.prev_q.angularDistance(imu_q); // rad，两帧转角
-        const double dtq =
-            std::max(std::chrono::duration<double>(timestamp - state.prev_q_stamp).count(), 1e-3);
-        const double rate = dq / dtq;                     // rad/s
-        inflate = 1.0 + std::clamp(rate / 2.0, 0.0, 8.0); // 2 rad/s 起明显放大
+        n.normalize();
+        if (n.dot(-p_world) < 0.0)
+          n = -n;
+        armor_yaw_hint = std::atan2(n.y(), n.x());
+        armor_yaw_valid = true;
       }
-      state.prev_q = imu_q;
-      state.prev_q_stamp = timestamp;
-      state.has_prev_q = true;
+    }
+    catch (const cv::Exception &)
+    {
+      armor_yaw_valid = false;
+    }
 
-      // 两个滤波器都要给各向异性 R：CV 现在是"静止 + 平移"的主滤波器，
-      // 只在对比开关打开时才设 R 会让它退化成标量噪声。
-      R_meas = M * R_cam * M.transpose() * inflate * inflate;
-      state.kf.set_R(R_meas);
-      state.ekf.set_R(R_meas);
-
-      // P1：从选中板的 PnP 旋转取“板法向”的世界方位，作为整车 yaw 初值。
-      // 可见板的法向应朝向相机；用 -p_world 判断方向，避免 PnP z 轴反向。
-      try
-      {
-        cv::Mat Rmat;
-        cv::Rodrigues(rvec, Rmat);
-        Eigen::Matrix3d R_armor_cam;
-        for (int r = 0; r < 3; ++r)
-          for (int cix = 0; cix < 3; ++cix)
-            R_armor_cam(r, cix) = Rmat.at<double>(r, cix);
-        Eigen::Vector3d n = (r_gimbal_to_world(imu_q) * R_c2g * R_armor_cam).col(2);
-        n.z() = 0.0;
-        if (n.head<2>().norm() > 1e-6)
-        {
-          n.normalize();
-          if (n.dot(-p_world) < 0.0)
-            n = -n;
-          armor_yaw_hint = std::atan2(n.y(), n.x());
-          armor_yaw_valid = true;
-        }
-      }
-      catch (const cv::Exception &)
-      {
-        armor_yaw_valid = false;
-      }
+    if (training::g_pipeline_trace.enabled())
+    {
+      std::ostringstream f;
+      f << "\"class_id\":" << d.class_id
+        << ",\"large\":" << (d.large_armor ? 1 : 0)
+        << ",\"p_cam\":" << training::PipelineTrace::v3(p_cam)
+        << ",\"p_world\":" << training::PipelineTrace::v3(p_world)
+        << ",\"reproj_px\":" << err_px
+        << ",\"cov_diag\":[" << R_meas(0, 0) << ',' << R_meas(1, 1) << ',' << R_meas(2, 2) << ']'
+        << ",\"armor_yaw_valid\":" << (armor_yaw_valid ? 1 : 0)
+        << ",\"armor_yaw_deg\":" << (armor_yaw_hint * 180.0 / M_PI);
+      training::g_pipeline_trace.write("observe", timestamp, f.str());
     }
 
     // 4. 选板
@@ -581,6 +461,16 @@ namespace training
 
     state.lost_frames = 0;
     state.target_class_id = d.class_id;
+    if (training::g_pipeline_trace.enabled())
+    {
+      std::ostringstream f;
+      f << "\"selected_idx\":" << state.selected_idx
+        << ",\"class_id\":" << d.class_id
+        << ",\"same_frames\":" << state.same_target_frames
+        << ",\"phase\":" << static_cast<int>(state.phase)
+        << ",\"box_w\":" << d.box.width;
+      training::g_pipeline_trace.write("select", timestamp, f.str());
+    }
     state.target_px = px;
     state.target_box_px = d.box.width;
     state.distance_m = p_cam.norm();
@@ -734,6 +624,7 @@ namespace training
 
     // P1：整车 9 状态跟踪器（单板 freeze；feature flag）
     // P1.1：update/健康检查失败时不覆盖 CV，避免速度尖峰进准星。
+    bool p1_applied = false;
     if (training::g_tune.use_vehicle_tracker && armor_yaw_valid)
     {
       bool p1_ok = false;
@@ -749,6 +640,7 @@ namespace training
       }
       if (p1_ok && state.vehicle.healthy())
       {
+        p1_applied = true;
         state.position = state.vehicle.best_armor_position();
         state.velocity = state.vehicle.best_armor_velocity();
         static int p1_log_n = 0;
@@ -764,6 +656,33 @@ namespace training
           std::fflush(stdout);
         }
       }
+    }
+
+    if (training::g_pipeline_trace.enabled())
+    {
+      std::ostringstream f;
+      f << "\"phase\":" << static_cast<int>(state.phase)
+        << ",\"selected_idx\":" << state.selected_idx
+        << ",\"motion\":" << static_cast<int>(state.motion)
+        << ",\"position\":" << training::PipelineTrace::v3(state.position)
+        << ",\"velocity\":" << training::PipelineTrace::v3(state.velocity)
+        << ",\"vehicle_valid\":" << (state.vehicle.initialized() ? 1 : 0)
+        << ",\"vehicle_healthy\":" << (state.vehicle.healthy() ? 1 : 0)
+        << ",\"p1_last_update_ok\":" << (state.vehicle.last_update_ok() ? 1 : 0)
+        << ",\"p1_reject_count\":" << state.vehicle.reject_count()
+        << ",\"p1_reject_reason\":\"" << state.vehicle.last_reject_reason_name() << "\""
+        << ",\"p1_reject_value\":" << state.vehicle.last_reject_value()
+        << ",\"p1_applied\":" << (p1_applied ? 1 : 0)
+        << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
+        << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
+        << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)
+        << ",\"ekf_init\":" << (state.ekf.initialized() ? 1 : 0)
+        << ",\"ekf_position\":" << training::PipelineTrace::v3(state.ekf.position());
+      if (state.vehicle.initialized())
+        f << ",\"vehicle_center\":" << training::PipelineTrace::v3(state.vehicle.center())
+          << ",\"vehicle_yaw_deg\":" << (state.vehicle.yaw() * 180.0 / M_PI)
+          << ",\"vehicle_radius\":" << state.vehicle.radius();
+      training::g_pipeline_trace.write("track", timestamp, f.str());
     }
 
     // 把判定结果广播给 lesson05（选限速档位/冻结策略）
@@ -845,9 +764,22 @@ namespace training
       if (n > kPredMaxShift)
         p_pred = base_pos + shift * (kPredMaxShift / n);
     }
-    const Eigen::Vector3d p_pred_cam{to_camera(p_pred, calibration, imu_q)};
+    if (training::g_pipeline_trace.enabled())
+    {
+      std::ostringstream f;
+      f << "\"p_pred_world\":" << training::PipelineTrace::v3(p_pred)
+        << ",\"p_world\":" << training::PipelineTrace::v3(p_world)
+        << ",\"T\":" << training::g_pred_lead_s
+        << ",\"kf_yaw_d\":" << training::g_aim.kf_yaw.d
+        << ",\"kf_yaw_c\":" << training::g_aim.kf_yaw.c
+        << ",\"kf_pitch_d\":" << training::g_aim.kf_pitch.d
+        << ",\"kf_pitch_c\":" << training::g_aim.kf_pitch.c
+        << ",\"has_pred\":1";
+      training::g_pipeline_trace.write("predict", timestamp, f.str());
+    }
+    const Eigen::Vector3d p_pred_cam{l4_frames::to_camera(p_pred, calibration, imu_q)};
     // 此处沿用当前姿态绘制预测框
-    const auto obj{object_points(d.large_armor)};
+    const auto obj{l4_observe::object_points(d.large_armor)};
     std::vector<cv::Point3f> obj_pred;
     for (const auto &o : obj)
     {
@@ -873,7 +805,7 @@ namespace training
     if (training::dbg::cv_filter && state.cv_valid)
     {
       const Eigen::Vector3d p_cv = state.kf.predict_future(training::g_pred_lead_s);
-      const Eigen::Vector3d p_cv_cam = to_camera(p_cv, calibration, imu_q);
+      const Eigen::Vector3d p_cv_cam = l4_frames::to_camera(p_cv, calibration, imu_q);
       std::vector<cv::Point3f> obj_cv;
       for (const auto &o : obj)
         obj_cv.emplace_back(o.x + static_cast<float>(p_cv_cam.x()),
@@ -905,7 +837,7 @@ namespace training
       training::g_target_cam = p_cam;
       training::g_target_cam_valid = true;
 
-      const Eigen::Matrix3d R_g2w = r_gimbal_to_world(imu_q);
+      const Eigen::Matrix3d R_g2w = l4_frames::r_gimbal_to_world(imu_q);
 
       // ---- 改动 A：瞄准位置用「原始 PnP」还是「滤波器输出」 ----
       //   raw  = R_c2g·p_cam + t                （旧行为，含单目深度噪声）
@@ -987,7 +919,7 @@ namespace training
       // 准星速度：以**位置速度**为主（20261130_230410 实测：换成 ω×r 后
       // 准星误差 3.64°→6.32°，四个象限都朝运动方向偏 5~7.5° = 系统性超前）。
       // 位置速度有 EMA 滞后但误差小；角度速率只做小幅修正（0=纯位置速度）。
-      Eigen::Vector3d v_g = r_gimbal_to_world(imu_q).transpose() * state.velocity;
+      Eigen::Vector3d v_g = l4_frames::r_gimbal_to_world(imu_q).transpose() * state.velocity;
       const double aim_angle_blend = 0.0; // 0..1，可调；准星仅为显示
       if (aim_angle_blend > 1e-3 && training::g_aim.kf_yaw.init)
       {
@@ -1005,7 +937,7 @@ namespace training
         state.aim_yaw = aim.yaw;
         state.aim_pitch = aim.pitch;
         state.aim_tau = aim.tau;
-        state.aim_point = r_gimbal_to_world(imu_q) * aim.hit; // 击打点转回世界系
+        state.aim_point = l4_frames::r_gimbal_to_world(imu_q) * aim.hit; // 击打点转回世界系
       }
     }
 

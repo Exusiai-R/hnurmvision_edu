@@ -54,8 +54,36 @@ namespace training
 
     void configure(const Config &c) { cfg_ = c; }
 
+    enum class RejectReason
+    {
+      kNone = 0,
+      kNotInitialized,
+      kNoObservations,
+      kGate,
+      kSpeedPre,
+      kHealthPost,
+    };
+
+    static const char *reject_name(RejectReason r)
+    {
+      switch (r)
+      {
+      case RejectReason::kNotInitialized: return "not_initialized";
+      case RejectReason::kNoObservations: return "no_observations";
+      case RejectReason::kGate: return "gate";
+      case RejectReason::kSpeedPre: return "speed_pre";
+      case RejectReason::kHealthPost: return "health_post";
+      case RejectReason::kNone:
+      default: return "none";
+      }
+    }
+
     bool initialized() const { return initialized_; }
     bool last_update_ok() const { return last_update_ok_; }
+    int reject_count() const { return reject_count_; }
+    RejectReason last_reject_reason() const { return last_reject_reason_; }
+    const char *last_reject_reason_name() const { return reject_name(last_reject_reason_); }
+    double last_reject_value() const { return last_reject_value_; }
     bool healthy() const
     {
       if (!initialized_ || !x_.allFinite()) return false;
@@ -73,6 +101,8 @@ namespace training
       last_index_ = 0;
       last_update_ok_ = false;
       reject_count_ = 0;
+      last_reject_reason_ = RejectReason::kNone;
+      last_reject_value_ = 0.0;
     }
 
     // 用第一块装甲板量测初始化。
@@ -106,6 +136,8 @@ namespace training
       last_index_ = 0;
       last_update_ok_ = true;
       reject_count_ = 0;
+      last_reject_reason_ = RejectReason::kNone;
+      last_reject_value_ = 0.0;
       return true;
     }
 
@@ -158,9 +190,14 @@ namespace training
     // 多板量测入口：4 块板同时可见时，yaw/omega/radius 才可观测。
     bool update(const std::vector<Observation> &obs)
     {
-      if (!initialized_ || obs.empty())
+      if (!initialized_)
       {
-        mark_reject();
+        mark_reject(RejectReason::kNotInitialized);
+        return false;
+      }
+      if (obs.empty())
+      {
+        mark_reject(RejectReason::kNoObservations);
         return false;
       }
 
@@ -202,7 +239,7 @@ namespace training
       }
       if (kept.empty())
       {
-        mark_reject();
+        mark_reject(RejectReason::kGate);
         return false;
       }
 
@@ -228,9 +265,10 @@ namespace training
       const Vec9 x_new = x_ + K * z;
 
       // P1.1：先查未钳位的速度，再赋值；否则 clamp 会把尖峰“洗掉”。
-      if (std::hypot(x_new(3), x_new(4)) > cfg_.max_speed)
+      const double speed_pre = std::hypot(x_new(3), x_new(4));
+      if (speed_pre > cfg_.max_speed)
       {
-        mark_reject();
+        mark_reject(RejectReason::kSpeedPre, speed_pre);
         return false;
       }
       x_ = x_new;
@@ -243,13 +281,15 @@ namespace training
       {
         x_ = x_old;
         P_ = P_old;
-        mark_reject();
+        mark_reject(RejectReason::kHealthPost, std::hypot(x_new(3), x_new(4)));
         return false;
       }
 
       last_index_ = idx.front();
       last_update_ok_ = true;
       reject_count_ = 0;
+      last_reject_reason_ = RejectReason::kNone;
+      last_reject_value_ = 0.0;
       return true;
     }
 
@@ -339,9 +379,11 @@ namespace training
       return Q;
     }
 
-    void mark_reject()
+    void mark_reject(RejectReason reason, double value = 0.0)
     {
       last_update_ok_ = false;
+      last_reject_reason_ = reason;
+      last_reject_value_ = value;
       ++reject_count_;
       if (reject_count_ > cfg_.max_reject)
       {
@@ -371,5 +413,7 @@ namespace training
     int last_index_{0};
     bool last_update_ok_{false};
     int reject_count_{0};
+    RejectReason last_reject_reason_{RejectReason::kNone};
+    double last_reject_value_{0.0};
   };
 } // namespace training

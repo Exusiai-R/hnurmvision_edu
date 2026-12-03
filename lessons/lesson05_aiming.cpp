@@ -8,10 +8,12 @@
 #include "aim_debug/aim_debug.hpp"
 #include "aim_fire/aim_fire.hpp"
 #include "aim_servo/aim_servo.hpp"
+#include "pipeline_trace.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <sstream>
 
 namespace training
 {
@@ -126,6 +128,21 @@ namespace training
     //   · pitch：量测相对仰角 bel，只平滑、不做速率前馈。
     aim_servo::update_filters(meas, timestamp);
 
+    if (training::g_pipeline_trace.enabled())
+    {
+      std::ostringstream f;
+      f << "\"baz\":" << meas.baz
+        << ",\"bel\":" << meas.bel
+        << ",\"kf_yaw_a\":" << g_aim.kf_yaw.a
+        << ",\"kf_yaw_d\":" << g_aim.kf_yaw.d
+        << ",\"kf_yaw_c\":" << g_aim.kf_yaw.c
+        << ",\"kf_pitch_a\":" << g_aim.kf_pitch.a
+        << ",\"kf_pitch_d\":" << g_aim.kf_pitch.d
+        << ",\"kf_pitch_c\":" << g_aim.kf_pitch.c
+        << ",\"v_norm\":" << v.norm();
+      training::g_pipeline_trace.write("control", timestamp, f.str());
+    }
+
     if (aim_servo::slow_hold_gate(v.norm()))
       return aim_servo::hold_still();
 
@@ -172,6 +189,22 @@ namespace training
       const aim_fire::Decision fire =
           aim_fire::evaluate(cmd, fs, meas.elev, drop);
       cmd.shoot = fire.shoot;
+
+      if (training::g_pipeline_trace.enabled())
+      {
+        std::ostringstream f;
+        f << "\"cmd_yaw_deg\":" << cmd.yaw * 180.0 / M_PI
+          << ",\"cmd_pitch_deg\":" << cmd.pitch * 180.0 / M_PI
+          << ",\"shoot\":" << (cmd.shoot ? 1 : 0)
+          << ",\"dir_ok\":" << (fire.dir_ok ? 1 : 0)
+          << ",\"pitch_ok\":" << (fire.pitch_ok ? 1 : 0)
+          << ",\"conf_ok\":" << (fire.conf_ok ? 1 : 0)
+          << ",\"cmd_ok\":" << (fire.cmd_ok ? 1 : 0)
+          << ",\"sol_ok\":" << (fire.sol_ok ? 1 : 0)
+          << ",\"dir_v\":" << fire.dir_v
+          << ",\"pitch_v\":" << fire.pitch_v;
+        training::g_pipeline_trace.write("fire", timestamp, f.str());
+      }
 
       // 门控打点——一眼看出是哪一条挡住了开火。
       aim_debug::log_fire(fire);

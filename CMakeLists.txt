@@ -24,11 +24,16 @@ ament_target_dependencies(training_io rclcpp sensor_msgs tf2_msgs hnurm_interfac
 target_compile_options(training_io PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(lesson_modules STATIC
+  lessons/modules/l4_frames/l4_frames.cpp
+  lessons/modules/l4_observe/l4_observe.cpp
   lessons/modules/aim_ballistic/aim_ballistic.cpp
   lessons/modules/aim_servo/aim_servo.cpp
   lessons/modules/aim_fire/aim_fire.cpp
   lessons/modules/aim_debug/aim_debug.cpp)
 target_include_directories(lesson_modules PUBLIC lessons/modules)
+# OpenCV for l4_observe
+target_link_libraries(lesson_modules PUBLIC ${OpenCV_LIBS})
+target_include_directories(lesson_modules PUBLIC ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(lesson_modules PUBLIC training_io)
 target_compile_options(lesson_modules PRIVATE -Wall -Wextra)
 
