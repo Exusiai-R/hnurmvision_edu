@@ -156,7 +156,9 @@ namespace training::aim_servo
     const double t_ff = t_ref + t_lag;
 
     // 角速度限幅（物理上限 45°/s）：速度野值不能把提前角推飞。
-    const double daz = std::clamp(g_aim.kf_yaw.d, -0.785, 0.785);
+    // X4：目标1实测 kf_yaw.d 与真实 yaw 前馈方向相反，scale=-0.25。
+    const double daz = std::clamp(g_tune.lead_yaw_rate_scale * g_aim.kf_yaw.d,
+                                  -0.785, 0.785);
 
     // ==================== 提前量：v5.1 的线性形式（v6.2 回退）====================
     // 改动 H2：CA 模型的提前量 = d·T + ½·c·T²（角加速度来自角度 KF 的第三状态）。

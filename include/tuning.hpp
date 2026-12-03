@@ -97,6 +97,9 @@ namespace training
     // stepE Rbest：0.15→0.3，回到 2026-11-30_222052（dps 29.8）的 scale。
     // 该轮实测：eff 0.177、相位差 0.404/0.217、acc std 0.284、命中 600 发 229 中（dps 29.8）。
     double lead_acc_scale{0.30};
+    // X4：平移靶实测 yaw 角速度前馈有效符号/幅度与 kf_yaw.d 相反，
+    // 用离线目标1拟合得到约 -0.25；1.0 为旧行为。
+    double lead_yaw_rate_scale{0.69};
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）

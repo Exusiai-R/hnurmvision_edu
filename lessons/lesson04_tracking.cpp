@@ -766,7 +766,7 @@ namespace training
       const double T = training::g_pred_lead_s;
       double daz = 0.0, del = 0.0;
       if (training::g_aim.kf_yaw.init)
-        daz = training::g_aim.kf_yaw.d * T +
+        daz = training::g_tune.lead_yaw_rate_scale * training::g_aim.kf_yaw.d * T +
               0.5 * training::g_tune.lead_acc_scale * training::g_aim.kf_yaw.c * T * T;
       if (training::g_aim.kf_pitch.init)
         del = training::g_aim.kf_pitch.d * T;
