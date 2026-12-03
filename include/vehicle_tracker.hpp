@@ -45,11 +45,25 @@ namespace training
       // 单板量测时 yaw/omega/radius 不可观；默认冻结几何，只估车心/速度。
       // 多板/旋转实验时可 set_freeze_geometry(false)。
       bool freeze_geometry{true};
+      // P1.1 健康门限：训练靶真实速度 <1.2 m/s；超过就认为关联/几何坏了。
+      double max_speed{1.5};
+      double max_omega{6.0};
+      int max_reject{5};
+      double idx_hysteresis_m{0.12}; // 单板时优先保持上一块板，减少 idx 抖动
     };
 
     void configure(const Config &c) { cfg_ = c; }
 
     bool initialized() const { return initialized_; }
+    bool last_update_ok() const { return last_update_ok_; }
+    bool healthy() const
+    {
+      if (!initialized_ || !x_.allFinite()) return false;
+      if (std::hypot(x_(3), x_(4)) > cfg_.max_speed + 1e-6) return false;
+      if (std::abs(x_(7)) > cfg_.max_omega + 1e-6) return false;
+      if (x_(8) < cfg_.min_radius - 1e-6 || x_(8) > cfg_.max_radius + 1e-6) return false;
+      return true;
+    }
 
     void reset()
     {
@@ -57,6 +71,8 @@ namespace training
       P_.setIdentity();
       initialized_ = false;
       last_index_ = 0;
+      last_update_ok_ = false;
+      reject_count_ = 0;
     }
 
     // 用第一块装甲板量测初始化。
@@ -88,6 +104,8 @@ namespace training
       }
       initialized_ = true;
       last_index_ = 0;
+      last_update_ok_ = true;
+      reject_count_ = 0;
       return true;
     }
 
@@ -141,7 +159,10 @@ namespace training
     bool update(const std::vector<Observation> &obs)
     {
       if (!initialized_ || obs.empty())
+      {
+        mark_reject();
         return false;
+      }
 
       // 逐观测关联到最近的预测板；同一帧内避免重复板。
       std::vector<int> used(kArmorCount, 0);
@@ -163,12 +184,27 @@ namespace training
         }
         if (best < 0 || !std::isfinite(best_d2) || best_d2 > cfg_.gate_m * cfg_.gate_m)
           continue;
+        // 单板 freeze：上一块板在滞后区内时优先保持，避免 idx 0/1/2/3 抖。
+        if (cfg_.freeze_geometry && obs.size() == 1 && !used[last_index_] &&
+            last_index_ != best)
+        {
+          const double last_d2 = (armor_position(last_index_) - o.p).squaredNorm();
+          if (last_d2 <= best_d2 + cfg_.idx_hysteresis_m * cfg_.idx_hysteresis_m &&
+              last_d2 <= cfg_.gate_m * cfg_.gate_m)
+          {
+            best = last_index_;
+            best_d2 = last_d2;
+          }
+        }
         used[best] = 1;
         idx.push_back(best);
         kept.push_back(o);
       }
       if (kept.empty())
+      {
+        mark_reject();
         return false;
+      }
 
       const int m = static_cast<int>(kept.size());
       Eigen::MatrixXd H = Eigen::MatrixXd::Zero(3 * m, 9);
@@ -183,17 +219,37 @@ namespace training
 
       // 单板 + freeze：yaw/omega/radius 不可观，只更新车心/速度。
       if (cfg_.freeze_geometry && m == 1)
-      {
         H.block(0, 6, 3, 3).setZero();
-      }
 
+      const Vec9 x_old = x_;
+      const Mat9 P_old = P_;
       const Eigen::MatrixXd S = H * P_ * H.transpose() + Rbig;
       const Eigen::MatrixXd K = P_ * H.transpose() * S.inverse();
-      x_ = x_ + K * z;
+      const Vec9 x_new = x_ + K * z;
+
+      // P1.1：先查未钳位的速度，再赋值；否则 clamp 会把尖峰“洗掉”。
+      if (std::hypot(x_new(3), x_new(4)) > cfg_.max_speed)
+      {
+        mark_reject();
+        return false;
+      }
+      x_ = x_new;
       P_ = (Mat9::Identity() - K * H) * P_;
       P_ = 0.5 * (P_ + P_.transpose());
       clamp_state();
+
+      // P1.1：更新后如果状态不合理，撤销这次更新，并交给 l4 fallback CV。
+      if (!healthy())
+      {
+        x_ = x_old;
+        P_ = P_old;
+        mark_reject();
+        return false;
+      }
+
       last_index_ = idx.front();
+      last_update_ok_ = true;
+      reject_count_ = 0;
       return true;
     }
 
@@ -283,16 +339,27 @@ namespace training
       return Q;
     }
 
+    void mark_reject()
+    {
+      last_update_ok_ = false;
+      ++reject_count_;
+      if (reject_count_ > cfg_.max_reject)
+      {
+        initialized_ = false;
+        reject_count_ = 0;
+      }
+    }
+
     void clamp_state()
     {
       const double sp = std::hypot(x_(3), x_(4));
-      if (sp > kMaxSpeed)
+      if (sp > cfg_.max_speed)
       {
-        x_(3) *= kMaxSpeed / sp;
-        x_(4) *= kMaxSpeed / sp;
+        x_(3) *= cfg_.max_speed / sp;
+        x_(4) *= cfg_.max_speed / sp;
       }
       x_(5) = std::clamp(x_(5), -1.5, 1.5);
-      x_(7) = std::clamp(x_(7), -kMaxOmega, kMaxOmega);
+      x_(7) = std::clamp(x_(7), -cfg_.max_omega, cfg_.max_omega);
       x_(8) = std::clamp(x_(8), cfg_.min_radius, cfg_.max_radius);
       x_(6) = wrap(x_(6));
     }
@@ -302,5 +369,7 @@ namespace training
     Mat9 P_{Mat9::Identity()};
     bool initialized_{false};
     int last_index_{0};
+    bool last_update_ok_{false};
+    int reject_count_{0};
   };
 } // namespace training

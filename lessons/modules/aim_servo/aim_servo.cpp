@@ -34,6 +34,46 @@ namespace training::aim_servo
     TrajGen traj_yaw, traj_pitch;
   } // namespace
 
+  Command hold_still()
+  {
+    Command c;
+    c.control = true;
+    c.shoot = true;
+    c.yaw = g_gimbal_yaw;
+    c.pitch = g_gimbal_pitch;
+    g_aim.last_cmd = c;
+    g_aim.has_last = true;
+    return c;
+  }
+  bool slow_hold_gate(double speed)
+  {
+    if (!g_tune.slow_hold_enable || !std::isfinite(speed))
+    {
+      g_aim.slow_hold = false;
+      return false;
+    }
+    const double enter = g_tune.slow_hold_enter_speed;
+    const double exit = std::max(g_tune.slow_hold_exit_speed, enter + 1e-3);
+    const bool old = g_aim.slow_hold;
+    if (old)
+    {
+      if (speed > exit)
+        g_aim.slow_hold = false;
+    }
+    else
+    {
+      if (speed < enter)
+        g_aim.slow_hold = true;
+    }
+    if (old != g_aim.slow_hold)
+    {
+      std::printf("[slow_hold] speed=%.3f m/s -> %s (enter=%.3f exit=%.3f)\n",
+                  speed, g_aim.slow_hold ? "HOLD" : "RUN", enter, exit);
+      std::fflush(stdout);
+    }
+    return g_aim.slow_hold;
+  }
+
   Command hold_last()
   {
     // 改动 U2：丢目标/无解时重置角度 KF，避免重新捕获后沿用旧角度/角速度。
@@ -70,7 +110,7 @@ namespace training::aim_servo
     // 而 ROS 的 yaw **逆时针为正（向左）** ⇒ "目标在图像右侧" ⇒ yaw 要**减小**。
     m.azim = -std::atan2(pc.x(), z);
     if (std::abs(m.azim) < kYawDeadband)
-      m.azim = 0.0; // 死区：静止靶不许左右微摆
+      m.azim = 0.0;                  // 死区：静止靶不许左右微摆
     m.elev = -std::atan2(pc.y(), z); // 上为正（图像 y 向下）
 
     // 钳位：单帧 PnP 野值可能给出几十度的"偏差"，直接照做就是"一进自瞄猛抬头"。

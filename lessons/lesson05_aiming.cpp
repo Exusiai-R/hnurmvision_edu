@@ -126,6 +126,9 @@ namespace training
     //   · pitch：量测相对仰角 bel，只平滑、不做速率前馈。
     aim_servo::update_filters(meas, timestamp);
 
+    if (aim_servo::slow_hold_gate(v.norm()))
+      return aim_servo::hold_still();
+
     // ---- 环路滞后预算 t_lag 与参考外推时长 t_ref ----
     // t_lag 默认随帧间隔自适应；loop_lag_s>0 时手动覆盖。
     const double dt_ctl = aim_servo::control_dt(timestamp);

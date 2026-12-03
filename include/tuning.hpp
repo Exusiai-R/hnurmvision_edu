@@ -28,12 +28,12 @@ namespace training
     constexpr double kQAccel{0.30};
     // 改动 M1：阈值语义回到"最好版本"（2168f8f / 0c015af 都是 0.15）。
     // 改动 J2 把进入阈值抬到 0.55，于是绝大部分时间停在 S 档
-    //（偏航限速 0.30 rad/s = 17°/s），而平移靶峰值需求 15°/s ⇒ 跟不上，err 132→159。
+    // （偏航限速 0.30 rad/s = 17°/s），而平移靶峰值需求 15°/s ⇒ 跟不上，err 132→159。
     // 现在：>0.15 进 M（快档 1.00），<0.08 才回 S（迟滞仍然保留）。
-    constexpr double kStaticSpeed{0.15};   // 兼容旧名（= kStaticEnter）
-    constexpr double kStaticEnter{0.15};   // 改动 M1：S → M 进入阈值（m/s）
-    constexpr double kStaticExit{0.08};    // 改动 M1：M → S 退出阈值（m/s）
-    constexpr double kMotionDwellS{0.40};  // 改动 J2：两次切换最小间隔（s）
+    constexpr double kStaticSpeed{0.15};  // 兼容旧名（= kStaticEnter）
+    constexpr double kStaticEnter{0.15};  // 改动 M1：S → M 进入阈值（m/s）
+    constexpr double kStaticExit{0.08};   // 改动 M1：M → S 退出阈值（m/s）
+    constexpr double kMotionDwellS{0.40}; // 改动 J2：两次切换最小间隔（s）
     constexpr int kMotionVotes{8};
     constexpr double kRPosInit{0.08};
     constexpr double kQAccelZ{0.02};
@@ -62,11 +62,11 @@ namespace training
   struct Tunables
   {
     // ---- 改动 I1：参考轨迹生成器 ----
-    double traj_lead_s{0.0};      // s，速度前馈的提前时间（144229 实测：0.055 太大）
-    double traj_acc_lim{0.0};       // 预留（仿真器云台无惯性，暂不使用）
-    bool   traj_enable{true};       // 关掉即退回旧的 LPF + 分轴限速
-    double traj_k_yaw{0.45};        // 方位目标角比例（144229 实测：1.0 会 bang-bang 振荡）
-    bool   traj_lpf{true};          // 参考角先过低通（恢复 144229 丢掉的那一级平滑）
+    double traj_lead_s{0.0};  // s，速度前馈的提前时间（144229 实测：0.055 太大）
+    double traj_acc_lim{0.0}; // 预留（仿真器云台无惯性，暂不使用）
+    bool traj_enable{true};   // 关掉即退回旧的 LPF + 分轴限速
+    double traj_k_yaw{0.45};  // 方位目标角比例（144229 实测：1.0 会 bang-bang 振荡）
+    bool traj_lpf{true};      // 参考角先过低通（恢复 144229 丢掉的那一级平滑）
     double pred_lead_s{0.25};
     double pitch_max_rate{0.15};
     double yaw_rate_low{0.30};
@@ -91,9 +91,9 @@ namespace training
     // >0 = 手动固定（旧行为）。20261130_212008：固定 0.6 在 43 fps 下系统性超前
     // （有效提前量 0.31~0.46 s，需要的是 0.17 s），故默认改回自动。
     double loop_lag_s{0.0};
-    double lat_cmd_s{0.030};              // 指令下发→云台执行（约一帧，可标定）
-    double lat_fire_s{0.020};             // 开火机构延迟（s）
-    double lead_scale{1.0};               // 提前量缩放：出现超前振荡时先降它
+    double lat_cmd_s{0.030};  // 指令下发→云台执行（约一帧，可标定）
+    double lat_fire_s{0.020}; // 开火机构延迟（s）
+    double lead_scale{1.0};   // 提前量缩放：出现超前振荡时先降它
     // stepE Rbest：0.15→0.3，回到 2026-11-30_222052（dps 29.8）的 scale。
     // 该轮实测：eff 0.177、相位差 0.404/0.217、acc std 0.284、命中 600 发 229 中（dps 29.8）。
     double lead_acc_scale{0.30};
@@ -105,7 +105,7 @@ namespace training
     double yaw_ff_max_rate{0.785};        // 视线角速度野值上限（rad/s=45°/s，超过视为尖峰丢弃）
     // 端点冻结开火（可选，0=关闭）：目标在平移、但角速度接近 0（即端点附近）时禁发。
     // 只影响开火，不改云台指向，因此不会"降速"；代价是端点附近的击发机会减少。
-    double fire_end_freeze_rate{0.0};     // rad/s，建议 0.07（≈4°/s）开启
+    double fire_end_freeze_rate{0.0}; // rad/s，建议 0.07（≈4°/s）开启
 
     // ---- 改动 U2：角度 EKF（角度优先架构）----
     // 20261130_220302 标定：CA 的角加速度状态 std=0.315 rad/s²，
@@ -115,12 +115,12 @@ namespace training
     // 说明加速度状态被量测噪声主导，q 再降一档；同时把加速度项权重减半。
     // stepE Rbest：0.01→0.03，回到 2026-11-30_222052（dps 29.8）的 q。
     // 164742 的 R1 只把 scale 提到 0.5、q 仍是 0.01，相位差反而变差（0.52 vs 0.40）。
-    double ang_q_az{0.03};    // CA 模型的 jerk 功率谱 (rad²/s⁵)
-                              // 0.08→0.12：端点角速度响应快一点（离线端点误差 1.48→1.39°），
-                              //  代价是噪声略增（巡航误差 0.67→0.64 基本不变）
-    double ang_q_el{0.03};    // 相对仰角角速度过程噪声 (rad²/s³)
-    double ang_r_az{4.9e-5};  // 方位量测噪声方差 (rad²，≈0.4°)
-    double ang_r_el{4.9e-5};  // 仰角量测噪声方差 (rad²，≈0.4°)
+    double ang_q_az{0.03};   // CA 模型的 jerk 功率谱 (rad²/s⁵)
+                             // 0.08→0.12：端点角速度响应快一点（离线端点误差 1.48→1.39°），
+                             //  代价是噪声略增（巡航误差 0.67→0.64 基本不变）
+    double ang_q_el{0.03};   // 相对仰角角速度过程噪声 (rad²/s³)
+    double ang_r_az{4.9e-5}; // 方位量测噪声方差 (rad²，≈0.4°)
+    double ang_r_el{4.9e-5}; // 仰角量测噪声方差 (rad²，≈0.4°)
 
     // ---- 改动 T：固定点命中时刻求解（云台时间模型 + 开火窗口）----
     // 两轴分开：俯仰被 g_pitch_max_rate 限在 0.15 rad/s，比偏航慢一个量级
@@ -139,22 +139,27 @@ namespace training
     // ---- 改动 F：开火门控（2026-11-30，stepC）----
     // 旧判据 |cmd−反馈|<0.5° 在匀速跟踪时永远不满足（稳态 cmd−gy = K·e ≈1.7°）⇒ 整轮 0 击发。
     // 新判据改为"现在开火能不能打中"：
-    double fire_dir_tol_deg{1.0};        // ① 偏航发射方向残差 |fs.yaw| 上限（度）
-    double fire_pitch_res_tol_deg{0.6};  // ② 俯仰残差 |elev+drop−pitch_offset| 上限（度）
-    double fire_conf_tol_deg{0.8};       // ③ 角度 KF 角度不确定度 √P00 上限（度）
-    double fire_cmd_tol_deg{3.0};        // ④ cmd vs 反馈 粗检上限（度，防指令未执行）
+    double fire_dir_tol_deg{1.0};       // ① 偏航发射方向残差 |fs.yaw| 上限（度）
+    double fire_pitch_res_tol_deg{0.6}; // ② 俯仰残差 |elev+drop−pitch_offset| 上限（度）
+    double fire_conf_tol_deg{0.8};      // ③ 角度 KF 角度不确定度 √P00 上限（度）
+    double fire_cmd_tol_deg{3.0};       // ④ cmd vs 反馈 粗检上限（度，防指令未执行）
     // 临时测试：固定频率连发（绕过上面 ①~④，只要求"有目标"）。
     // 仿真器端：空格手射受 projectile.cooldown=0.05 s（20 Hz）限制；
-    // 这里发 15 Hz 请求，经仿真器 FireRateLimiter(10 Hz) 平均后约 10 Hz ≈ 空格的一半。
+    // 这里发 1000 Hz 请求，经仿真器 FireRateLimiter(10 Hz) 平均后约 9 Hz
     // 置 0 即恢复正式门控。
     double fire_test_hz{1000.0};
     // P1: 整车 9 状态跟踪器（单板 freeze；部署版默认启用；A/B 时改 false）
     bool use_vehicle_tracker{true};
-    double vehicle_radius{0.20};
+    double vehicle_radius{0.212};
+
+    // 临时门限：目标速度低于阈值时，云台停在当前角（shoot=false）
+    bool slow_hold_enable{false};
+    double slow_hold_enter_speed{0.15}; // m/s
+    double slow_hold_exit_speed{0.20};  // m/s
   };
   inline Tunables g_tune;
 
-  // ---------- 兼容别名：让老代码一行都不用改 ----------
+  // ---------- 兼容别名 ----------
   inline double &g_pred_lead_s = g_tune.pred_lead_s;
   inline double &g_pitch_max_rate = g_tune.pitch_max_rate;
   inline double &g_yaw_rate_low = g_tune.yaw_rate_low;

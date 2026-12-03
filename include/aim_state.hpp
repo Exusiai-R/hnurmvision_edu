@@ -58,9 +58,9 @@ namespace training
     double traj_dbg_lead{0.0};  // 预留
 
     // ---- 改动 B：提前量打点（v3 遗留）----
-    double lead_dbg{0.0};       // 打点：本帧使用的提前量（rad）
-    double omega_dbg{0.0};      // 打点：目标视线角速度（rad/s）
-    double az_pred_dbg{0.0};    // 打点：预测的相对方位（rad）
+    double lead_dbg{0.0};    // 打点：本帧使用的提前量（rad）
+    double omega_dbg{0.0};   // 打点：目标视线角速度（rad/s）
+    double az_pred_dbg{0.0}; // 打点：预测的相对方位（rad）
 
     // ---- 改动 U2：角度 EKF（2 状态：角度 + 角速度）----
     // yaw 状态 = **世界方位**（云台下方/靶车运动都不影响它）；
@@ -71,21 +71,24 @@ namespace training
     // 且随运动方向翻转"。加一个角加速度状态后，角速度能跟住 a=−ω²x 的相位。
     struct AngleKFState
     {
-      double a{0.0};   // 角度（rad）
-      double d{0.0};   // 角速度（rad/s）
-      double c{0.0};   // 角加速度（rad/s²）
-      double t{0.0};   // 上次更新时刻（s）
+      double a{0.0}; // 角度（rad）
+      double d{0.0}; // 角速度（rad/s）
+      double c{0.0}; // 角加速度（rad/s²）
+      double t{0.0}; // 上次更新时刻（s）
       double P00{0.0}, P01{0.0}, P02{0.0}, P11{0.0}, P12{0.0}, P22{0.0};
       bool init{false};
     };
     AngleKFState kf_yaw;
     AngleKFState kf_pitch;
-    double last_t_hit{0.0};   // 改动 T：上一帧的命中时刻（固定点 warm start）
-    double conf_dbg{0.0};     // 改动 F：开火置信度（角度 KF 角度不确定度，rad）
-    TimePoint last_shot_t{};  // 改动 F：临时连发用的上次击发时刻
+    double last_t_hit{0.0};  // 改动 T：上一帧的命中时刻（固定点 warm start）
+    double conf_dbg{0.0};    // 改动 F：开火置信度（角度 KF 角度不确定度，rad）
+    TimePoint last_shot_t{}; // 改动 F：临时连发用的上次击发时刻
 
     // （v6.2）提前量整形已整体回退到 v5.1 的线性形式：任何"收缩提前量"的做法
     // 都会让云台在大部分状态滞后（用户实测"云台被降速"）。
+
+    // ---- 临时门限（低速下停转）----
+    bool slow_hold{false};
 
     // ---- 开火保持 ----
     TimePoint hold_until{};

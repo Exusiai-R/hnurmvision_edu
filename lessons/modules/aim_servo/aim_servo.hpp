@@ -11,8 +11,8 @@
 // 不负责：弹道解算（aim_ballistic）、开火门控与开火锁角（aim_fire）、打点（aim_debug）。
 // 依赖：include/aim_state.hpp、include/ballistics.hpp、include/tuning.hpp、include/traj_gen.hpp。
 //
-// ★ 行为约束：本模块只写 g_aim 的伺服/滤波/打点字段，
-//   不改 g_aim.last_cmd/has_last/last_ok_t（那是 lesson05 的编排职责）。
+// 行为约束：本模块只写 g_aim 的伺服/滤波/打点字段，
+// 不改 g_aim.last_cmd/has_last/last_ok_t（那是 lesson05 的编排职责）。
 
 #include "aim_state.hpp"
 #include "ballistics.hpp"
@@ -42,6 +42,13 @@ namespace training::aim_servo
   //   · 0.5 s 内有上次指令 → 保持指向但 shoot=false；
   //   · 真的丢了 → 方位保持、俯仰回水平位（反馈 +25° ⇔ 指令 +25°，见原注释）。
   Command hold_last();
+
+  // 低速停转：目标速度低于阈值时，命令=当前云台角，shoot=false。
+  // 与 hold_last 不同：不重置角度 KF，不回到水平位。
+  Command hold_still();
+  // 回差门限：speed<enter 进入 hold，speed>exit 退出。
+  // 启用/关闭由 tuning.slow_hold_enable 控制；状态存 g_aim.slow_hold。
+  bool slow_hold_gate(double speed);
 
   // 计算目标相对光轴的角度（含死区与 25° 可信范围钳位）。
   Measure measure(const Eigen::Vector3d &p);

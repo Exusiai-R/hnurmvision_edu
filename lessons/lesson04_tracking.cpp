@@ -113,7 +113,7 @@ namespace training
       if (h < 1e-6 || w < 1e-6)
         return 0.0;
       const double W = d.large_armor ? kLargeW : kSmallW;
-      const double nominal = W / kArmorH;          // 正对时的宽高比
+      const double nominal = W / kArmorH; // 正对时的宽高比
       return std::clamp((w / h) / nominal, 0.0, 1.0);
     }
 
@@ -257,7 +257,7 @@ namespace training
     // 本帧没有有效观测时的统一降级（检测为空/PnP 失败）
     const auto degrade = [&state]() -> std::optional<Target>
     {
-      state.vehicle.reset(); // P1：丢目标时清整车跟踪器，避免复用旧中心
+      state.vehicle.reset();   // P1：丢目标时清整车跟踪器，避免复用旧中心
       state.selected_idx = -1; // 本帧没有真正选中任何板（日志据此判断）
       if (state.phase == TrackingState::Phase::kTracking ||
           state.phase == TrackingState::Phase::kTempLost)
@@ -384,7 +384,7 @@ namespace training
           // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
           if (training::dbg::sel)
             std::printf("[sel] 换板 %d → %d（连续 %d 帧，累计丢失 %d 帧）\n",
-                      state.lock_class_id, gid, state.cand_frames, state.lock_miss);
+                        state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
           state.lock_miss = 0;
@@ -536,7 +536,8 @@ namespace training
         if (n.head<2>().norm() > 1e-6)
         {
           n.normalize();
-          if (n.dot(-p_world) < 0.0) n = -n;
+          if (n.dot(-p_world) < 0.0)
+            n = -n;
           armor_yaw_hint = std::atan2(n.y(), n.x());
           armor_yaw_valid = true;
         }
@@ -703,7 +704,7 @@ namespace training
       if (!state.kf.initialized())
       {
         state.kf.configure(kQAccel, kRPosInit);
-        state.kf.init(state.position);   // 以 CTRV 当前估计为起点，避免跳变
+        state.kf.init(state.position); // 以 CTRV 当前估计为起点，避免跳变
       }
       state.kf.predict(dt);
       state.kf.update(p_world);
@@ -732,19 +733,21 @@ namespace training
     }
 
     // P1：整车 9 状态跟踪器（单板 freeze；feature flag）
+    // P1.1：update/健康检查失败时不覆盖 CV，避免速度尖峰进准星。
     if (training::g_tune.use_vehicle_tracker && armor_yaw_valid)
     {
+      bool p1_ok = false;
       if (!state.vehicle.initialized())
       {
-        state.vehicle.init(p_world, armor_yaw_hint,
-                           training::g_tune.vehicle_radius, R_meas);
+        p1_ok = state.vehicle.init(p_world, armor_yaw_hint,
+                                   training::g_tune.vehicle_radius, R_meas);
       }
       else
       {
         state.vehicle.predict(dt);
-        state.vehicle.update(p_world, R_meas);
+        p1_ok = state.vehicle.update(p_world, R_meas);
       }
-      if (state.vehicle.initialized())
+      if (p1_ok && state.vehicle.healthy())
       {
         state.position = state.vehicle.best_armor_position();
         state.velocity = state.vehicle.best_armor_velocity();
