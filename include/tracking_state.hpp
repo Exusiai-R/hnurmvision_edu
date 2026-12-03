@@ -52,6 +52,14 @@ namespace training
     float locked_face{0.0F};             // 锁定装甲板的正面度 cos，用于切板死区
     int selected_idx{-1};                // 选中目标的id
 
+    // X3.1：selected plate 的 4 类车辆编号识别
+    int vehicle_id_raw{0};               // 0=unknown, 2/3/4
+    int vehicle_id_confirmed{0};         // 5 帧投票确认；0=unknown
+    float vehicle_id_conf{0.0F};
+    float vehicle_id_ms{0.0F};
+    bool vehicle_id_confirmed_valid{false};
+    bool vehicle_id_unknown{true};
+
     // ---- 改动 D：选板锁（治 4.9~9.4 次/秒的换板）----
     // class_id 是**装甲板编号**（B1~B5/BS/BO），即"车的哪一面"，
     // 所以在单目标场景下它本身就是"这块板"的身份。

@@ -676,6 +676,12 @@ namespace training
         << ",\"p1_reject_reason\":\"" << state.vehicle.last_reject_reason_name() << "\""
         << ",\"p1_reject_value\":" << state.vehicle.last_reject_value()
         << ",\"p1_applied\":" << (p1_applied ? 1 : 0)
+        << ",\"vehicle_id_raw\":" << state.vehicle_id_raw
+        << ",\"vehicle_id_confirmed\":" << state.vehicle_id_confirmed
+        << ",\"vehicle_id_conf\":" << state.vehicle_id_conf
+        << ",\"vehicle_id_ms\":" << state.vehicle_id_ms
+        << ",\"vehicle_id_confirmed_valid\":" << (state.vehicle_id_confirmed_valid ? 1 : 0)
+        << ",\"vehicle_id_unknown\":" << (state.vehicle_id_unknown ? 1 : 0)
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)

@@ -5,6 +5,7 @@
 #include "debug_flags.hpp"
 #include "sim_truth.hpp"
 #include "vehicle_id_capture.hpp"
+#include "vehicle_id_deploy.hpp"
 
 #include <opencv2/calib3d.hpp> // cv::projectPoints（画蓝准星要用）
 #include <opencv2/highgui.hpp>
@@ -614,6 +615,25 @@ int main(int argc, char **argv)
   }
 
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
+  training::VehicleIdDeploy vehicle_id_deploy;
+  {
+    const char *env_model = std::getenv("VEHICLE_ID_MODEL");
+    const std::string model_path = (env_model && *env_model)
+                                        ? std::string(env_model)
+                                        : std::string("models/vehicle_id.onnx");
+    std::ifstream model_file(model_path);
+    if (model_file.good())
+    {
+      if (vehicle_id_deploy.load(model_path))
+        std::printf("[vid] loaded %s\n", model_path.c_str());
+      else
+        std::printf("[vid] load failed: %s\n", model_path.c_str());
+    }
+    else if (env_model && *env_model)
+    {
+      std::printf("[vid] model not found: %s\n", model_path.c_str());
+    }
+  }
 
   RoiMode roi_mode = RoiMode::kOff; // 默认关闭 ROI 裁剪
   const float manual_zoom = 2.0F;
@@ -853,6 +873,64 @@ int main(int argc, char **argv)
         training::vehicle_id::save_sample(
             input->image, detections[static_cast<size_t>(tracking.selected_idx)],
             input->timestamp, tracking.selected_idx, vid_dir);
+      }
+
+      // X3.1：车辆编号 4 类推理 + 5 帧投票
+      // TEMP_LOST/unknown 时保留上一 confirmed id，不把身份清空。
+      if (tracking.phase == training::TrackingState::Phase::kLost)
+      {
+        vehicle_id_deploy.reset();
+        tracking.vehicle_id_raw = 0;
+        tracking.vehicle_id_confirmed = 0;
+        tracking.vehicle_id_conf = 0.F;
+        tracking.vehicle_id_ms = 0.F;
+        tracking.vehicle_id_confirmed_valid = false;
+        tracking.vehicle_id_unknown = true;
+      }
+
+      const int prev_id = tracking.vehicle_id_confirmed;
+      const float prev_conf = tracking.vehicle_id_conf;
+      const bool hold_valid = tracking.vehicle_id_confirmed_valid;
+
+      if (vehicle_id_deploy.ready() && tracking.selected_idx >= 0 &&
+          tracking.selected_idx < static_cast<int>(detections.size()))
+      {
+        const auto vr = vehicle_id_deploy.update(
+            input->image, detections[static_cast<size_t>(tracking.selected_idx)]);
+        tracking.vehicle_id_raw = vr.raw_id;
+        tracking.vehicle_id_conf = vr.conf;
+        tracking.vehicle_id_ms = static_cast<float>(vr.ms);
+        static int vid_dbg_n = 0;
+        if (std::getenv("VEHICLE_ID_DEBUG") && ++vid_dbg_n % 30 == 0)
+        {
+          std::printf("[vid] raw=%d conf=%.3f confirmed=%d id=%d unk=%d ms=%.2f\n",
+                      vr.raw_id, vr.conf, vr.confirmed ? 1 : 0, vr.confirmed_id,
+                      vr.unknown ? 1 : 0, vr.ms);
+          std::fflush(stdout);
+        }
+        if (vr.unknown && hold_valid)
+        {
+          // 分类器暂时 unknown：保留上一 confirmed 身份
+          tracking.vehicle_id_confirmed = prev_id;
+          tracking.vehicle_id_conf = prev_conf;
+          tracking.vehicle_id_confirmed_valid = true;
+          tracking.vehicle_id_unknown = true;
+        }
+        else
+        {
+          tracking.vehicle_id_confirmed = vr.confirmed_id;
+          tracking.vehicle_id_confirmed_valid = vr.confirmed;
+          tracking.vehicle_id_unknown = vr.unknown;
+        }
+      }
+      else
+      {
+        tracking.vehicle_id_raw = 0;
+        tracking.vehicle_id_ms = 0.F;
+        tracking.vehicle_id_confirmed = hold_valid ? prev_id : 0;
+        tracking.vehicle_id_conf = hold_valid ? prev_conf : 0.F;
+        tracking.vehicle_id_confirmed_valid = hold_valid;
+        tracking.vehicle_id_unknown = true;
       }
 
       // 写入det_log
