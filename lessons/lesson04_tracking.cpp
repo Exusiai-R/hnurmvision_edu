@@ -769,7 +769,8 @@ namespace training
         daz = training::g_tune.lead_yaw_rate_scale * training::g_aim.kf_yaw.d * T +
               0.5 * training::g_tune.lead_acc_scale * training::g_aim.kf_yaw.c * T * T;
       if (training::g_aim.kf_pitch.init)
-        del = training::g_aim.kf_pitch.d * T;
+        del = training::g_tune.lead_pitch_rate_scale * training::g_aim.kf_pitch.d * T +
+              0.5 * training::g_tune.lead_pitch_acc_scale * training::g_aim.kf_pitch.c * T * T;
       const double h = std::hypot(p_world.x(), p_world.y());
       const double r = p_world.norm();
       const double el_now = std::atan2(p_world.z(), h);

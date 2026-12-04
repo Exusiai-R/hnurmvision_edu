@@ -61,6 +61,7 @@ namespace training
     double lead_dbg{0.0};    // 打点：本帧使用的提前量（rad）
     double omega_dbg{0.0};   // 打点：目标视线角速度（rad/s）
     double az_pred_dbg{0.0}; // 打点：预测的相对方位（rad）
+    double el_lead_dbg{0.0}; // 打点：pitch 提前量（rad）
 
     // ---- 改动 U2：角度 EKF（2 状态：角度 + 角速度）----
     // yaw 状态 = **世界方位**（云台下方/靶车运动都不影响它）；

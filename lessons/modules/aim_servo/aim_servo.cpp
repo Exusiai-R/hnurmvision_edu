@@ -156,7 +156,7 @@ namespace training::aim_servo
     const double t_ff = t_ref + t_lag;
 
     // 角速度限幅（物理上限 45°/s）：速度野值不能把提前角推飞。
-    // X4：目标1实测 kf_yaw.d 与真实 yaw 前馈方向相反，scale=-0.25。
+    // X4：平移靶实测 +0.70 拟合最好。
     const double daz = std::clamp(g_tune.lead_yaw_rate_scale * g_aim.kf_yaw.d,
                                   -0.785, 0.785);
 
@@ -172,9 +172,14 @@ namespace training::aim_servo
     lead = std::clamp(lead, -g_tune.lead_max, g_tune.lead_max);
 
     const double az_pred = g_aim.kf_yaw.a + lead;
-    const double el_pred = g_aim.kf_pitch.a;
+    // X4.1：pitch 也做 dT + ½cT²；之前完全没用 pitch d/c。
+    double el_lead = g_tune.lead_pitch_rate_scale * g_aim.kf_pitch.d * t_ff +
+                     0.5 * g_tune.lead_pitch_acc_scale * g_aim.kf_pitch.c * t_ff * t_ff;
+    el_lead = std::clamp(el_lead, -0.35, 0.35);
+    const double el_pred = g_aim.kf_pitch.a + el_lead;
 
     g_aim.lead_dbg = lead;
+    g_aim.el_lead_dbg = el_lead;
     g_aim.omega_dbg = daz;
     g_aim.az_pred_dbg = az_pred - g_gimbal_yaw;
 

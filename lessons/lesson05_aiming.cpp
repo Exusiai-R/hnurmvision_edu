@@ -139,6 +139,7 @@ namespace training
         << ",\"kf_pitch_a\":" << g_aim.kf_pitch.a
         << ",\"kf_pitch_d\":" << g_aim.kf_pitch.d
         << ",\"kf_pitch_c\":" << g_aim.kf_pitch.c
+        << ",\"el_lead_deg\":" << g_aim.el_lead_dbg * 180.0 / M_PI
         << ",\"v_norm\":" << v.norm();
       training::g_pipeline_trace.write("control", timestamp, f.str());
     }
