@@ -9,6 +9,7 @@
 #include "kalman_cv.hpp"
 #include "ekf_ctrv.hpp"
 #include "vehicle_tracker.hpp"
+#include "kalman_ca.hpp"
 
 namespace training
 {
@@ -74,6 +75,13 @@ namespace training
     // Kalman
     KalmanCV kf;
     VehicleTracker vehicle;   // P1: 9-state whole-vehicle tracker
+    // M2：世界系 CA（目标1平移先用）
+    KalmanCA ca;
+    bool ca_valid{false};
+    Eigen::Vector3d ca_position{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ca_velocity{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ca_acceleration{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ca_pred{Eigen::Vector3d::Zero()};
     // 旋转目标（小陀螺/前哨站）用 CTRV-EKF：状态含角速度 ω，能描述绕车体中心的圆周运动
     EkfCtrv ekf;
     // 旋转目标模型：中心 + 半径 + 相位 + 角速度，换板不影响中心估计

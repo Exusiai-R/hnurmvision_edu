@@ -151,6 +151,8 @@ namespace training
         {
           state.phase = TrackingState::Phase::kLost;
           state.vehicle.reset(); // 真丢失才清整车跟踪器
+          state.ca.reset();
+          state.ca_valid = false;
           state.same_target_frames = 0;
         }
         else
@@ -246,6 +248,8 @@ namespace training
       if (state.lock_class_id < 0)
       {
         // 还没上锁：直接用全局最优，并立刻上锁
+        state.ca.reset();
+        state.ca_valid = false;
         state.selected_idx = global_idx;
         state.lock_class_id = detections[static_cast<size_t>(global_idx)].class_id;
         state.lock_miss = 0;
@@ -681,6 +685,27 @@ namespace training
       }
     }
 
+    // M2：世界系 CA 用 P1 车心（不是单板 p_world，避免换板跳变）
+    if (dt > 1e-5 && state.motion == TrackingState::Motion::kMoving && p1_applied)
+    {
+      const Eigen::Vector3d ca_meas = state.vehicle.center();
+      if (!state.ca.initialized())
+      {
+        state.ca.configure(2.0, 0.05);
+        state.ca.init(ca_meas);
+      }
+      else
+      {
+        state.ca.predict(dt);
+        state.ca.update(ca_meas, R_meas);
+      }
+      state.ca_valid = true;
+      state.ca_position = state.ca.position();
+      state.ca_velocity = state.ca.velocity();
+      state.ca_acceleration = state.ca.acceleration();
+      state.ca_pred = state.ca.predict_future(0.25);
+    }
+
     if (training::g_pipeline_trace.enabled())
     {
       std::ostringstream f;
@@ -702,6 +727,11 @@ namespace training
         << ",\"vehicle_id_ms\":" << state.vehicle_id_ms
         << ",\"vehicle_id_confirmed_valid\":" << (state.vehicle_id_confirmed_valid ? 1 : 0)
         << ",\"vehicle_id_unknown\":" << (state.vehicle_id_unknown ? 1 : 0)
+        << ",\"ca_valid\":" << (state.ca_valid ? 1 : 0)
+        << ",\"ca_position\":" << training::PipelineTrace::v3(state.ca_position)
+        << ",\"ca_velocity\":" << training::PipelineTrace::v3(state.ca_velocity)
+        << ",\"ca_acceleration\":" << training::PipelineTrace::v3(state.ca_acceleration)
+        << ",\"ca_pred_world\":" << training::PipelineTrace::v3(state.ca_pred)
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)

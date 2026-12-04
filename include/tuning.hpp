@@ -100,7 +100,7 @@ namespace training
     // X4：平移靶 yaw 前馈系数；实测 +0.70 拟合最好（不是负号）。
     double lead_yaw_rate_scale{0.70};
     // X4.1：pitch 前馈（目标1 z 正弦），先给保守值，AB 验证。
-    double lead_pitch_rate_scale{1.0};
+    double lead_pitch_rate_scale{0.0};
     double lead_pitch_acc_scale{0.30};
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
