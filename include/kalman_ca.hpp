@@ -104,8 +104,8 @@ namespace training
       if (vn > 8.0 && vn > 1e-9)
         x_.segment<3>(3) *= 8.0 / vn;
       const double an = acceleration().norm();
-      if (an > 20.0 && an > 1e-9)
-        x_.segment<3>(6) *= 20.0 / an;
+      if (an > 8.0 && an > 1e-9)
+        x_.segment<3>(6) *= 8.0 / an;
     }
 
     double q_{2.0};

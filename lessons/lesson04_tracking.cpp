@@ -686,20 +686,26 @@ namespace training
     }
 
     // M2：世界系 CA 用 P1 车心（不是单板 p_world，避免换板跳变）
+    state.ca_valid = false;
     if (dt > 1e-5 && state.motion == TrackingState::Motion::kMoving && p1_applied)
     {
       const Eigen::Vector3d ca_meas = state.vehicle.center();
-      if (!state.ca.initialized())
+      const double ca_innov = state.ca.initialized()
+                                  ? (ca_meas - state.ca.position()).norm()
+                                  : 1e9;
+      if (!state.ca.initialized() || ca_innov > 0.10)
       {
-        state.ca.configure(2.0, 0.05);
+        // P1 车心跳变（换板/freeze/切换目标）时直接重置，避免加速度被拉飞。
+        state.ca.configure(0.5, 0.01);
         state.ca.init(ca_meas);
       }
       else
       {
         state.ca.predict(dt);
-        state.ca.update(ca_meas, R_meas);
+        state.ca.update(ca_meas, Eigen::Matrix3d::Identity() * 0.01);
       }
       state.ca_valid = true;
+      state.ca_innovation = ca_innov;
       state.ca_position = state.ca.position();
       state.ca_velocity = state.ca.velocity();
       state.ca_acceleration = state.ca.acceleration();
@@ -732,6 +738,7 @@ namespace training
         << ",\"ca_velocity\":" << training::PipelineTrace::v3(state.ca_velocity)
         << ",\"ca_acceleration\":" << training::PipelineTrace::v3(state.ca_acceleration)
         << ",\"ca_pred_world\":" << training::PipelineTrace::v3(state.ca_pred)
+        << ",\"ca_innovation\":" << state.ca_innovation
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)

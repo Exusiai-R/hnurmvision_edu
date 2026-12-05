@@ -82,6 +82,7 @@ namespace training
     Eigen::Vector3d ca_velocity{Eigen::Vector3d::Zero()};
     Eigen::Vector3d ca_acceleration{Eigen::Vector3d::Zero()};
     Eigen::Vector3d ca_pred{Eigen::Vector3d::Zero()};
+    double ca_innovation{0.0};
     // 旋转目标（小陀螺/前哨站）用 CTRV-EKF：状态含角速度 ω，能描述绕车体中心的圆周运动
     EkfCtrv ekf;
     // 旋转目标模型：中心 + 半径 + 相位 + 角速度，换板不影响中心估计
