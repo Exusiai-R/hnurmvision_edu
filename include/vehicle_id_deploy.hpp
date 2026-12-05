@@ -84,6 +84,17 @@ namespace training
       return r;
     }
 
+    // 大角度/不可用板：向投票器写入 unknown，但不跑分类器。
+    Result mark_unknown()
+    {
+      Result r;
+      const auto v = vote_.update(0, 0.0F);
+      r.confirmed = v.confirmed;
+      r.confirmed_id = v.vehicle_id;
+      r.unknown = true;
+      return r;
+    }
+
     Result update(const cv::Mat &image, const Detection &d)
     {
       Result r;

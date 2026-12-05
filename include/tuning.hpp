@@ -43,7 +43,9 @@ namespace training
     constexpr float kMinBoxPx{40.0F};
     constexpr double kSwitchDeadZone{0.17};
     constexpr double kSelPosWeight{0.45};
-    constexpr double kLockGateBox{2.5};
+    constexpr double kLockGateBox{2.5};          // CTRV/旋转
+    constexpr double kLockGateBoxNormal{3.0};    // 非CTRV，略强于2.5，避免把邻板纳入
+    constexpr int kSwitchConfirmFramesNormal{8}; // 非CTRV换板更保守
     constexpr double kCandSameBox{0.5};
     constexpr int kSwitchConfirmFrames{3};
     constexpr double kDistRatioMax{1.8};
@@ -116,7 +118,7 @@ namespace training
     double singer_vel_scale{1.0};
     double singer_acc_scale{1.0};
     // CA 链可切换模型：ca / singer
-    bool ca_use_singer{true};
+    bool ca_use_singer{false};
     // XM2.8：CA 预测点接入控制链（默认关，测试用）
     bool ca_control{false};
     double ca_control_scale{1.0};

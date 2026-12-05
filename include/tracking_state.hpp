@@ -49,6 +49,8 @@ namespace training
 
     // 当前目标
     int target_class_id{-1};
+    int stable_class_id{-1};   // 选板类别的时序稳定值
+    int stable_class_votes{0}; // 新类别连续票数
     cv::Point2f target_px{-1.0F, -1.0F}; // 上一帧图像的位置（单位：px）
     float target_box_px{0.0F};           // 最近一次目标的框宽（px）
     float locked_face{0.0F};             // 锁定装甲板的正面度 cos，用于切板死区

@@ -157,6 +157,8 @@ namespace training
           state.singer_updates = 0;
           state.singer_valid = false;
           state.singer.reset();
+          state.stable_class_id = -1;
+          state.stable_class_votes = 0;
           state.ca_prev_pred_valid = false;
           state.ca_pred_residual_ema = 0.0;
           state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
@@ -216,10 +218,18 @@ namespace training
         return face - kSelPosWeight * (dpx / w);
       };
 
+      const bool ctrv_like =
+          state.ctrv_active || state.motion == TrackingState::Motion::kSpinning;
+      const double lock_gate_box =
+          ctrv_like ? kLockGateBox : kLockGateBoxNormal;
+      const int switch_confirm_frames =
+          ctrv_like ? kSwitchConfirmFrames : kSwitchConfirmFramesNormal;
+
       int global_idx{-1};
       double global_score{-1e9};
       int lock_idx{-1};
       double lock_score{-1e9};
+      double lock_dpx{1e9};
       for (size_t i{0}; i < detections.size(); ++i)
       {
         if (detections[i].box.width < kMinBoxPx)
@@ -235,10 +245,14 @@ namespace training
         const cv::Point2f c{center_of(detections[i].corners.data())};
         const double w{std::max(static_cast<double>(detections[i].box.width), 8.0)};
         const double dpx{cv::norm(c - pred_px)};
-        if (state.lock_class_id >= 0 && dpx < kLockGateBox * w)
+        if (state.lock_class_id >= 0 && dpx < lock_gate_box * w)
         {
-          if (sc > lock_score)
+          // 同一块板：位置优先，避免侧面两块板 frontality 翻转导致抢锁。
+          const double tol{0.05 * w};
+          if (dpx < lock_dpx - tol ||
+              (std::abs(dpx - lock_dpx) <= tol && sc > lock_score))
           {
+            lock_dpx = dpx;
             lock_score = sc;
             lock_idx = static_cast<int>(i);
           }
@@ -264,6 +278,8 @@ namespace training
         state.singer_updates = 0;
         state.singer_valid = false;
         state.singer.reset();
+        state.stable_class_id = -1;
+        state.stable_class_votes = 0;
         state.ca_prev_pred_valid = false;
         state.ca_pred_residual_ema = 0.0;
         state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
@@ -309,7 +325,7 @@ namespace training
           state.cand_px = gpx;
         }
         state.cand_class_id = gid;
-        if (state.cand_frames >= kSwitchConfirmFrames)
+        if (state.cand_frames >= switch_confirm_frames)
         {
           // D2：连续 kSwitchConfirmFrames 帧胜出 ⇒ 认可换板
           if (training::dbg::sel)
@@ -317,6 +333,8 @@ namespace training
                         state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
+          state.stable_class_id = -1;
+          state.stable_class_votes = 0;
           state.p1_prev_center_valid = false;
           state.ctrv_active = false;
           state.ctrv_votes = 0;
@@ -480,6 +498,22 @@ namespace training
     }
 
     // 4. 选板
+    // 类别时序投票：位置不变但 YOLO 类别抖动时，保持稳定类别。
+    if (state.stable_class_id < 0)
+    {
+      state.stable_class_id = d.class_id;
+      state.stable_class_votes = 0;
+    }
+    else if (d.class_id == state.stable_class_id)
+    {
+      state.stable_class_votes = 0;
+    }
+    else if (++state.stable_class_votes >= 5)
+    {
+      state.stable_class_id = d.class_id;
+      state.stable_class_votes = 0;
+    }
+
     // 编号会抖（实测 310 次换号里 142 次位置几乎没动），所以不能只看 class_id：
     // 位置极近时视为同一块，即使编号变了。
     const float px_shift = (state.target_px.x >= 0.0F)
@@ -488,7 +522,8 @@ namespace training
     const float box_w = std::max(d.box.width, 8.0F);
     const bool same{(state.target_px.x >= 0.0F) &&
                     (px_shift < 1.0F * box_w) &&
-                    (state.target_class_id == d.class_id || px_shift < 0.35F * box_w)};
+                    (state.target_class_id == state.stable_class_id ||
+                     px_shift < 0.35F * box_w)};
 
     if (same)
       ++state.same_target_frames;
@@ -511,7 +546,7 @@ namespace training
     }
 
     state.lost_frames = 0;
-    state.target_class_id = d.class_id;
+    state.target_class_id = state.stable_class_id;
     if (training::g_pipeline_trace.enabled())
     {
       std::ostringstream f;

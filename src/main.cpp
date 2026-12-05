@@ -52,13 +52,29 @@ namespace
                   cv::FONT_HERSHEY_SIMPLEX, 0.6, edge, 2, cv::LINE_AA);
   }
 
-  void draw_armors(cv::Mat &canvas, const std::vector<training::Detection> &dets)
+  double armor_frontality(const training::Detection &d);
+
+  void draw_armors(cv::Mat &canvas, const std::vector<training::Detection> &dets,
+                   bool show_vid)
   {
     for (const auto &d : dets)
     {
-      char text[64];
-      std::snprintf(text, sizeof(text), "id=%d %.2f", d.class_id, d.confidence);
+      char text[96];
+      std::snprintf(text, sizeof(text), "id=%d %.2f f=%.2f",
+                    d.class_id, d.confidence, armor_frontality(d));
       draw_quad(canvas, d.corners, cv::Scalar(0, 255, 0), cv::Scalar(0, 0, 255), text);
+      if (show_vid)
+      {
+        char vtext[96];
+        if (d.vehicle_id_valid)
+          std::snprintf(vtext, sizeof(vtext), "vid=%d %.2f", d.vehicle_id,
+                        static_cast<double>(d.vehicle_id_conf));
+        else
+          std::snprintf(vtext, sizeof(vtext), "vid=unk");
+        cv::putText(canvas, vtext,
+                    cv::Point(cvRound(d.corners[0].x), cvRound(d.corners[0].y) - 30),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+      }
     }
   }
 
@@ -113,6 +129,20 @@ namespace
     default:
       return R.transpose();
     }
+  }
+
+  // 装甲板正面度：投影宽/高比 / 名义宽高比；越接近0越斜。
+  double armor_frontality(const training::Detection &d)
+  {
+    const cv::Point2f *c = d.corners.data();
+    const double w = 0.5 * (cv::norm(c[1] - c[0]) + cv::norm(c[2] - c[3]));
+    const double h = 0.5 * (cv::norm(c[3] - c[0]) + cv::norm(c[2] - c[1]));
+    if (h < 1e-6 || w < 1e-6)
+      return 0.0;
+    const double W = d.large_armor ? training::tune::kLargeW
+                                   : training::tune::kSmallW;
+    const double nominal = W / training::tune::kArmorH;
+    return std::clamp((w / h) / nominal, 0.0, 1.0);
   }
 
   // 世界系点 -> 像素。用于把弹道解算出的击打点画到画面上。
@@ -532,21 +562,21 @@ private:
 // 改动 G4：所有日志门控集中在这里定义（声明见 include/debug_flags.hpp）
 namespace training::dbg
 {
-  bool init{true};        // [init] 启动配置
-  bool io{true};          // [IO] / [read] / [Write]
-  bool det{false};        // [det] 检测耗时、模型/模板加载
-  bool rune{true};        // [rune] 圆心 r/w、模板分数
-  bool gui{true};         // [gui] 按键切换提示（默认关，按键时不需要刷屏）
-  bool aim{true};         // [aim] 云台角/偏差/指令（每 15 帧）
-  bool trace{true};       // [trace] 抖动诊断
-  bool sel{true};         // [sel] 选板事件
-  bool calib{true};       // [calib] 标定与真值比对
-  bool drop{false};       // [drop] 弹道补偿拆解
-  bool truth{true};       // 真值
-  bool tf{false};         // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
-  bool pred_log{true};    // 预测/检测日志
-  bool cv_filter{false};  // 实验：CV 对比
-  bool demo_write{false}; // 实验：正弦指令
+  bool init{true};              // [init] 启动配置
+  bool io{true};                // [IO] / [read] / [Write]
+  bool det{false};              // [det] 检测耗时、模型/模板加载
+  bool rune{true};              // [rune] 圆心 r/w、模板分数
+  bool gui{true};               // [gui] 按键切换提示（默认关，按键时不需要刷屏）
+  bool aim{true};               // [aim] 云台角/偏差/指令（每 15 帧）
+  bool trace{true};             // [trace] 抖动诊断
+  bool sel{true};               // [sel] 选板事件
+  bool calib{true};             // [calib] 标定与真值比对
+  bool drop{false};             // [drop] 弹道补偿拆解
+  bool truth{true};             // 真值
+  bool tf{false};               // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
+  bool pred_log{true};          // 预测/检测日志
+  bool cv_filter{false};        // 实验：CV 对比
+  bool demo_write{false};       // 实验：正弦指令
   bool ca_control_chain{false}; // 实验：CA 独立控制链
 } // namespace training::dbg
 
@@ -555,6 +585,8 @@ int main(int argc, char **argv)
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
   // 空气阻力默认关（与仿真器 config.toml 一致），可用环境变量或按 d 切换
+  if (const char *e = std::getenv("PITCH_OFFSET_DEG"); e != nullptr && e[0])
+    training::g_pitch_offset = std::atof(e) * M_PI / 180.0;
   if (const char *e = std::getenv("CA_CONTROL_CHAIN"); e != nullptr && e[0])
     training::dbg::ca_control_chain = std::atoi(e) != 0;
   if (const char *e = std::getenv("BALLISTIC_DRAG"); e != nullptr && e[0] == '1')
@@ -619,7 +651,8 @@ int main(int argc, char **argv)
 
   // X4.2：A/B 运行时覆盖（只用于调参，不改变默认）
   {
-    auto env_d = [](const char *name, double &v) {
+    auto env_d = [](const char *name, double &v)
+    {
       if (const char *e = std::getenv(name); e && *e)
         v = std::atof(e);
     };
@@ -653,11 +686,21 @@ int main(int argc, char **argv)
   }
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
   training::VehicleIdDeploy vehicle_id_deploy;
+  const bool vid_hud_all = []
+  {
+    const char *e = std::getenv("VEHICLE_ID_HUD_ALL");
+    return e && *e ? std::atoi(e) != 0 : true;
+  }();
+  const double vid_min_frontality = []
+  {
+    const char *e = std::getenv("VEHICLE_ID_MIN_FRONTALITY");
+    return e && *e ? std::atof(e) : 0.50; // cos 60°
+  }();
   {
     const char *env_model = std::getenv("VEHICLE_ID_MODEL");
     const std::string model_path = (env_model && *env_model)
-                                        ? std::string(env_model)
-                                        : std::string("models/vehicle_id.onnx");
+                                       ? std::string(env_model)
+                                       : std::string("models/vehicle_id.onnx");
     std::ifstream model_file(model_path);
     if (model_file.good())
     {
@@ -672,7 +715,7 @@ int main(int argc, char **argv)
     }
   }
 
-  RoiMode roi_mode = RoiMode::kOff; // 默认关闭 ROI 裁剪
+  RoiMode roi_mode = RoiMode::kAuto; // 默认开启 ROI
   const float manual_zoom = 2.0F;
   RefineMode refine_mode = RefineMode::kSubpix; // 默认开启亚像素精修
   RuneCenterFilter rune_filter;
@@ -901,6 +944,13 @@ int main(int argc, char **argv)
       {
         for (auto &dd : detections)
         {
+          if (armor_frontality(dd) < vid_min_frontality)
+          {
+            dd.vehicle_id = 0;
+            dd.vehicle_id_conf = 0.F;
+            dd.vehicle_id_valid = false;
+            continue;
+          }
           const auto cr = vehicle_id_deploy.classify(input->image, dd);
           dd.vehicle_id = cr.raw_id;
           dd.vehicle_id_conf = cr.conf;
@@ -946,8 +996,11 @@ int main(int argc, char **argv)
       if (vehicle_id_deploy.ready() && tracking.selected_idx >= 0 &&
           tracking.selected_idx < static_cast<int>(detections.size()))
       {
-        const auto vr = vehicle_id_deploy.update(
-            input->image, detections[static_cast<size_t>(tracking.selected_idx)]);
+        const auto &sel_det = detections[static_cast<size_t>(tracking.selected_idx)];
+        const double sel_front = armor_frontality(sel_det);
+        const auto vr = (sel_front < vid_min_frontality)
+                            ? vehicle_id_deploy.mark_unknown()
+                            : vehicle_id_deploy.update(input->image, sel_det);
         tracking.vehicle_id_raw = vr.raw_id;
         tracking.vehicle_id_conf = vr.conf;
         tracking.vehicle_id_ms = static_cast<float>(vr.ms);
@@ -1171,6 +1224,26 @@ int main(int argc, char **argv)
 
     devices.write(command);
 
+    // HUD：给所有检测框补车辆编号（无状态分类，不投票）
+    if (devices.config.display && vid_hud_all && mode == training::DetMode::kArmor &&
+        input && vehicle_id_deploy.ready())
+    {
+      for (auto &dd : detections)
+      {
+        if (armor_frontality(dd) < vid_min_frontality)
+        {
+          dd.vehicle_id = 0;
+          dd.vehicle_id_conf = 0.F;
+          dd.vehicle_id_valid = false;
+          continue;
+        }
+        const auto cr = vehicle_id_deploy.classify(input->image, dd);
+        dd.vehicle_id = cr.raw_id;
+        dd.vehicle_id_conf = cr.conf;
+        dd.vehicle_id_valid = cr.raw_id != 0 && cr.conf >= 0.5F;
+      }
+    }
+
     if (devices.config.display)
     {
       // 没有新帧时也刷新窗口，否则窗口会假死、按键无响应
@@ -1180,7 +1253,7 @@ int main(int argc, char **argv)
         canvas = input->image.clone();
         if (mode == training::DetMode::kArmor)
         {
-          draw_armors(canvas, detections);
+          draw_armors(canvas, detections, vid_hud_all);
           draw_prediction(canvas, tracking);
           draw_cv_prediction(canvas, tracking);
           draw_aim_point(canvas, tracking, input->imu_q, calibration);
@@ -1222,6 +1295,17 @@ int main(int argc, char **argv)
                     hud_col, 1);
         cv::putText(canvas, hud2, cv::Point(10, 44), cv::FONT_HERSHEY_SIMPLEX, 0.55,
                     hud_col, 1);
+
+        char hud3[160];
+        std::snprintf(hud3, sizeof(hud3),
+                      "VID raw=%d %.2f  confirmed=%d valid=%d unk=%d",
+                      tracking.vehicle_id_raw,
+                      static_cast<double>(tracking.vehicle_id_conf),
+                      tracking.vehicle_id_confirmed,
+                      tracking.vehicle_id_confirmed_valid ? 1 : 0,
+                      tracking.vehicle_id_unknown ? 1 : 0);
+        cv::putText(canvas, hud3, cv::Point(10, 66), cv::FONT_HERSHEY_SIMPLEX, 0.48,
+                    tracking.vehicle_id_unknown ? cv::Scalar(0, 200, 255) : hud_col, 1);
       }
 
       if (mode == training::DetMode::kArmor)
