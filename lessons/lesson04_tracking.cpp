@@ -771,23 +771,32 @@ namespace training
       const double now_s =
           std::chrono::duration<double>(timestamp.time_since_epoch()).count();
       state.ca_pred_residual = 0.0;
-      if (state.ca_prev_pred_valid && now_s >= state.ca_prev_pred_target_s &&
-          now_s - state.ca_prev_pred_target_s < 0.08)
+
+      // 先处理已经到达目标时刻的 pending 预测；不要每帧覆盖它。
+      if (state.ca_prev_pred_valid)
       {
-        state.ca_pred_residual = (state.ca_prev_pred - ca_meas).norm();
-        state.ca_pred_residual_ema =
-            state.ca_pred_residual_ema > 0.0
-                ? 0.9 * state.ca_pred_residual_ema + 0.1 * state.ca_pred_residual
-                : state.ca_pred_residual;
-        state.ca_prev_pred_valid = false;
-        if (training::g_tune.ca_adaptive_vel_scale &&
-            state.ca_pred_residual_ema > 0.0)
+        const double age = now_s - state.ca_prev_pred_target_s;
+        if (age >= 0.0 && age < 0.10)
         {
-          const double ref = std::max(training::g_tune.ca_residual_ref, 1e-3);
-          const double target = std::clamp(
-              0.75 - 0.6 * (state.ca_pred_residual_ema - ref), 0.45, 0.85);
-          state.ca_vel_scale_used =
-              0.9 * state.ca_vel_scale_used + 0.1 * target;
+          state.ca_pred_residual = (state.ca_prev_pred - ca_meas).norm();
+          state.ca_pred_residual_ema =
+              state.ca_pred_residual_ema > 0.0
+                  ? 0.9 * state.ca_pred_residual_ema + 0.1 * state.ca_pred_residual
+                  : state.ca_pred_residual;
+          state.ca_prev_pred_valid = false;
+          if (training::g_tune.ca_adaptive_vel_scale &&
+              state.ca_pred_residual_ema > 0.0)
+          {
+            const double ref = std::max(training::g_tune.ca_residual_ref, 1e-3);
+            const double target = std::clamp(
+                0.75 - 0.6 * (state.ca_pred_residual_ema - ref), 0.45, 0.85);
+            state.ca_vel_scale_used =
+                0.9 * state.ca_vel_scale_used + 0.1 * target;
+          }
+        }
+        else if (age >= 0.10)
+        {
+          state.ca_prev_pred_valid = false; // 错过比较窗口，丢弃
         }
       }
       if (!training::g_tune.ca_adaptive_vel_scale)
@@ -795,8 +804,9 @@ namespace training
 
       state.ca_pred = state.ca.predict_future(
           0.25, state.ca_vel_scale_used, training::g_tune.ca_acc_scale);
-      if (state.ca_valid)
+      if (state.ca_valid && !state.ca_prev_pred_valid)
       {
+        // 只在没有 pending 时采样，保证每 250ms 才有一个可比较样本。
         state.ca_prev_pred = state.ca_pred;
         state.ca_prev_pred_target_s = now_s + 0.25;
         state.ca_prev_pred_valid = true;

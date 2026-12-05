@@ -110,7 +110,7 @@ namespace training
     double ca_acc_scale{1.0};
     // XM2.6：用预测残差自适应调整 vel_scale。
     bool ca_adaptive_vel_scale{true};
-    double ca_residual_ref{0.10};         // m, 250ms 预测残差参考
+    double ca_residual_ref{0.10}; // m, 250ms 预测残差参考
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）
