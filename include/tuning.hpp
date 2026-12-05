@@ -100,10 +100,17 @@ namespace training
     // X4：平移靶 yaw 前馈系数；实测 +0.70 拟合最好（不是负号）。
     double lead_yaw_rate_scale{0.70};
     // X4.1：pitch 前馈（目标1 z 正弦），先给保守值，AB 验证。
+    // X4.4 数据：rate=1.0 单独无收益且 target0 掉点；默认改回 0。
     double lead_pitch_rate_scale{0.0};
     double lead_pitch_acc_scale{0.30};
     // XM2.3：CA 量测 R 自适应（默认开；CA_ADAPTIVE_R=0 可 A/B）
     bool ca_adaptive_r{true};
+    // XM2.5：CA 预测速度/加速度缩放；离线 target1 拟合 0.75 最好。
+    double ca_vel_scale{1.0};
+    double ca_acc_scale{1.0};
+    // XM2.6：用预测残差自适应调整 vel_scale。
+    bool ca_adaptive_vel_scale{true};
+    double ca_residual_ref{0.10};         // m, 250ms 预测残差参考
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）

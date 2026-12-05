@@ -627,6 +627,11 @@ int main(int argc, char **argv)
     env_d("GIMBAL_LPF", training::g_tune.gimbal_lpf);
     if (const char *e = std::getenv("CA_ADAPTIVE_R"); e && *e)
       training::g_tune.ca_adaptive_r = std::atoi(e) != 0;
+    env_d("CA_VEL_SCALE", training::g_tune.ca_vel_scale);
+    env_d("CA_ACC_SCALE", training::g_tune.ca_acc_scale);
+    env_d("CA_RESIDUAL_REF", training::g_tune.ca_residual_ref);
+    if (const char *e = std::getenv("CA_ADAPTIVE_VEL_SCALE"); e && *e)
+      training::g_tune.ca_adaptive_vel_scale = std::atoi(e) != 0;
   }
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
   training::VehicleIdDeploy vehicle_id_deploy;

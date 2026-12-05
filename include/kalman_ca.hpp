@@ -78,9 +78,11 @@ namespace training
     Eigen::Vector3d velocity() const { return x_.segment<3>(3); }
     Eigen::Vector3d acceleration() const { return x_.segment<3>(6); }
 
-    Eigen::Vector3d predict_future(double T) const
+    Eigen::Vector3d predict_future(double T, double vel_scale = 1.0,
+                                   double acc_scale = 1.0) const
     {
-      return position() + velocity() * T + 0.5 * acceleration() * T * T;
+      return position() + velocity() * (T * vel_scale) +
+             0.5 * acceleration() * (T * T * acc_scale);
     }
 
   private:

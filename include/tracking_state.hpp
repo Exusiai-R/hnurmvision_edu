@@ -85,6 +85,13 @@ namespace training
     double ca_innovation{0.0};
     int ca_updates{0};
     double ca_rnorm{0.0};
+    // XM2.6：预测残差自适应
+    Eigen::Vector3d ca_prev_pred{Eigen::Vector3d::Zero()};
+    double ca_prev_pred_target_s{0.0};
+    bool ca_prev_pred_valid{false};
+    double ca_pred_residual{0.0};
+    double ca_pred_residual_ema{0.0};
+    double ca_vel_scale_used{0.75};
 
     // XM2.4：PnP 双解 / P1 center 量化
     int pnp_solutions{0};

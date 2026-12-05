@@ -154,6 +154,9 @@ namespace training
           state.ca.reset();
           state.ca_valid = false;
           state.ca_updates = 0;
+          state.ca_prev_pred_valid = false;
+          state.ca_pred_residual_ema = 0.0;
+          state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
           state.p1_prev_center_valid = false;
           state.same_target_frames = 0;
         }
@@ -253,6 +256,9 @@ namespace training
         state.ca.reset();
         state.ca_valid = false;
         state.ca_updates = 0;
+        state.ca_prev_pred_valid = false;
+        state.ca_pred_residual_ema = 0.0;
+        state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
         state.p1_prev_center_valid = false;
         state.selected_idx = global_idx;
         state.lock_class_id = detections[static_cast<size_t>(global_idx)].class_id;
@@ -734,6 +740,9 @@ namespace training
         state.ca.init(ca_meas);
         state.ca_updates = 0;
         state.ca_rnorm = 0.0;
+        state.ca_prev_pred_valid = false;
+        state.ca_pred_residual_ema = 0.0;
+        state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
       }
       else
       {
@@ -758,7 +767,40 @@ namespace training
       state.ca_position = state.ca.position();
       state.ca_velocity = state.ca.velocity();
       state.ca_acceleration = state.ca.acceleration();
-      state.ca_pred = state.ca.predict_future(0.25);
+
+      const double now_s =
+          std::chrono::duration<double>(timestamp.time_since_epoch()).count();
+      state.ca_pred_residual = 0.0;
+      if (state.ca_prev_pred_valid && now_s >= state.ca_prev_pred_target_s &&
+          now_s - state.ca_prev_pred_target_s < 0.08)
+      {
+        state.ca_pred_residual = (state.ca_prev_pred - ca_meas).norm();
+        state.ca_pred_residual_ema =
+            state.ca_pred_residual_ema > 0.0
+                ? 0.9 * state.ca_pred_residual_ema + 0.1 * state.ca_pred_residual
+                : state.ca_pred_residual;
+        state.ca_prev_pred_valid = false;
+        if (training::g_tune.ca_adaptive_vel_scale &&
+            state.ca_pred_residual_ema > 0.0)
+        {
+          const double ref = std::max(training::g_tune.ca_residual_ref, 1e-3);
+          const double target = std::clamp(
+              0.75 - 0.6 * (state.ca_pred_residual_ema - ref), 0.45, 0.85);
+          state.ca_vel_scale_used =
+              0.9 * state.ca_vel_scale_used + 0.1 * target;
+        }
+      }
+      if (!training::g_tune.ca_adaptive_vel_scale)
+        state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
+
+      state.ca_pred = state.ca.predict_future(
+          0.25, state.ca_vel_scale_used, training::g_tune.ca_acc_scale);
+      if (state.ca_valid)
+      {
+        state.ca_prev_pred = state.ca_pred;
+        state.ca_prev_pred_target_s = now_s + 0.25;
+        state.ca_prev_pred_valid = true;
+      }
     }
 
     if (training::g_pipeline_trace.enabled())
@@ -790,6 +832,10 @@ namespace training
         << ",\"ca_innovation\":" << state.ca_innovation
         << ",\"ca_updates\":" << state.ca_updates
         << ",\"ca_rnorm\":" << state.ca_rnorm
+        << ",\"ca_vel_scale\":" << state.ca_vel_scale_used
+        << ",\"ca_pred_residual\":" << state.ca_pred_residual
+        << ",\"ca_pred_residual_ema\":" << state.ca_pred_residual_ema
+        << ",\"ca_acc_scale\":" << training::g_tune.ca_acc_scale
         << ",\"pnp_solutions\":" << state.pnp_solutions
         << ",\"pnp_chosen\":" << state.pnp_chosen
         << ",\"pnp_alt_flip\":" << (state.pnp_alt_flip ? 1 : 0)
