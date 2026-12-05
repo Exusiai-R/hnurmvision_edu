@@ -12,6 +12,7 @@
 // 不在这里做 OCR 分类。
 
 #include "types.hpp"
+#include "runtime_config.hpp"
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -99,28 +100,19 @@ namespace training::vehicle_id
             timestamp.time_since_epoch())
             .count());
 
-    int every = 10;
-    if (const char *e = std::getenv("ARMOR_ID_SAMPLE_EVERY"))
-      every = std::max(1, std::atoi(e));
+    const int every = std::max(1, g_runtime.armor_id_sample_every);
     if (frame == last_frame || (last_frame >= 0 && frame - last_frame < every))
       return false;
     last_frame = frame;
 
-    bool small_only = true;
-    if (const char *e = std::getenv("ARMOR_ID_SMALL_ONLY"))
-      small_only = std::atoi(e) != 0;
+    const bool small_only = g_runtime.armor_id_small_only;
     if (small_only && d.large_armor)
       return false;
 
-    bool use_box = true;
-    if (const char *e = std::getenv("ARMOR_ID_CROP_SRC"))
-      use_box = std::string(e) != "corners";
+    const bool use_box = !g_runtime.armor_id_crop_corners;
 
-    double px_per_mm = 2.0, pad_mm = 6.0;
-    if (const char *e = std::getenv("ARMOR_ID_PX_PER_MM"))
-      px_per_mm = std::clamp(std::atof(e), 0.5, 10.0);
-    if (const char *e = std::getenv("ARMOR_ID_PAD_MM"))
-      pad_mm = std::clamp(std::atof(e), 0.0, 30.0);
+    const double px_per_mm = std::clamp(g_runtime.armor_id_px_per_mm, 0.5, 10.0);
+    const double pad_mm = std::clamp(g_runtime.armor_id_pad_mm, 0.0, 30.0);
 
     const cv::Mat warp = warp_armor(image, d, px_per_mm, pad_mm, use_box);
     if (warp.empty())

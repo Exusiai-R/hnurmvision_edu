@@ -6,6 +6,8 @@
 #include "sim_truth.hpp"
 #include "vehicle_id_capture.hpp"
 #include "vehicle_id_deploy.hpp"
+#include "runtime_config.hpp"
+#include "pipeline_trace.hpp"
 
 #include <opencv2/calib3d.hpp> // cv::projectPoints（画蓝准星要用）
 #include <opencv2/highgui.hpp>
@@ -252,8 +254,8 @@ namespace
   // 连续 kEscape 次都判为"跳变"就认为旧值错了，接受新值（否则会永久锁死）
   struct RuneCenterFilter
   {
-    static constexpr int kLostMax{3};
-    static constexpr int kEscape{5};
+    static constexpr int kLostMax{training::tune::kRuneLostMax};
+    static constexpr int kEscape{training::tune::kRuneEscape};
 
     cv::Point2f last{-1.F, -1.F};
     int lost{0};
@@ -317,12 +319,7 @@ namespace
     }
   }
 
-  enum class RoiMode
-  {
-    kOff,
-    kAuto,
-    kManual
-  };
+
   enum class RefineMode
   {
     kOff,
@@ -342,6 +339,53 @@ namespace
       return "off";
     }
   }
+  // 右上角：所有按键 + 当前开关状态（避免只显示一部分）
+  void draw_switch_panel(cv::Mat &canvas, const training::TrackingState &st,
+                         RefineMode refine)
+  {
+    const int panel_w = 430;
+    const int panel_h = 190;
+    const int x = std::max(10, canvas.cols - panel_w - 10);
+    const int y = 10;
+    cv::Mat roi = canvas(cv::Rect(x, y, panel_w, panel_h));
+    roi.convertTo(roi, -1, 0.45, 0.0);
+
+    const char *g2w[] = {"R", "R^T", "Rz(+90)R", "Rz(-90)R"};
+    const int g2w_i = std::clamp(training::g_g2w_mode, 0, 3);
+    const bool ca = training::dbg::ca_control_chain;
+    const char *model = training::g_runtime.ca_use_singer ? "Singer" : "CA";
+    const char *motion = training::g_motion == 0 ? "S" : (training::g_motion == 1 ? "M" : "R");
+
+    char lines[7][160];
+    std::snprintf(lines[0], sizeof(lines[0]), "CHAIN=%s MODEL=%s P=%s ROI=%s",
+                  ca ? "CA" : "legacy", ca ? model : "-",
+                  training::g_runtime.ca_use_future_p ? "future" : "current",
+                  training::roi_mode_name(training::g_runtime.roi_mode));
+    std::snprintf(lines[1], sizeof(lines[1]), "REFINE=%s  DRAG=%d  TRACE=%d",
+                  refine_name(refine), training::g_ballistics_drag ? 1 : 0,
+                  training::g_pipeline_trace.enabled() ? 1 : 0);
+    std::snprintf(lines[2], sizeof(lines[2]), "VIDHUD=%d  CALIB=%d  G2W=%s",
+                  training::g_runtime.vehicle_id_hud_all ? 1 : 0,
+                  training::g_calib ? 1 : 0, g2w[g2w_i]);
+    std::snprintf(lines[3], sizeof(lines[3]), "POFF=%+.1f YOFF=%+.1f GYOFF=%+.1f YH=%.1f",
+                  training::g_pitch_offset * 180.0 / M_PI,
+                  training::g_yaw_offset * 180.0 / M_PI,
+                  training::g_gimbal_yaw_offset * 180.0 / M_PI,
+                  training::g_yaw_rate_high);
+    std::snprintf(lines[4], sizeof(lines[4]), "LEAD=%dms  MOT=%s  P1=%d  CTRV=%d",
+                  static_cast<int>(training::g_pred_lead_s * 1000.0 + 0.5), motion,
+                  st.vehicle.initialized() ? 1 : 0, st.ctrv_active ? 1 : 0);
+    std::snprintf(lines[5], sizeof(lines[5]), "m:mode z:ROI v:chain g:model d:drag h:VID");
+    std::snprintf(lines[6], sizeof(lines[6]), "t:trace c:calib p:refine j:yaw n:lead k:g2w");
+    for (int i = 0; i < 7; ++i)
+      cv::putText(canvas, lines[i], cv::Point(x + 8, y + 20 + i * 18),
+                  cv::FONT_HERSHEY_SIMPLEX, 0.42,
+                  i < 5 ? cv::Scalar(0, 255, 180) : cv::Scalar(210, 210, 210), 1, cv::LINE_AA);
+    cv::putText(canvas, "u/i:pitch  [/]:yaw  \\:reset  o:reset  ?:opts  q:quit",
+                cv::Point(x + 8, y + 20 + 7 * 18), cv::FONT_HERSHEY_SIMPLEX, 0.38,
+                cv::Scalar(210, 210, 210), 1, cv::LINE_AA);
+  }
+
   // 左下角：预测误差 + 距离 + 状态
   void draw_error_panel(cv::Mat &canvas, const training::TrackingState &st)
   {
@@ -384,7 +428,7 @@ struct TruthSample
   float yaw{0.F};
   int label{0};
 };
-constexpr double kBaselineMm{0.0};
+constexpr double kBaselineMm{training::tune::kPredBaselineMm};
 
 // 预测值 / 真值 CSV 日志
 // 与 dbg::pred_log 配合：关闭时不打开文件、不产生任何 IO
@@ -562,21 +606,21 @@ private:
 // 改动 G4：所有日志门控集中在这里定义（声明见 include/debug_flags.hpp）
 namespace training::dbg
 {
-  bool init{true};              // [init] 启动配置
-  bool io{true};                // [IO] / [read] / [Write]
-  bool det{false};              // [det] 检测耗时、模型/模板加载
-  bool rune{true};              // [rune] 圆心 r/w、模板分数
-  bool gui{true};               // [gui] 按键切换提示（默认关，按键时不需要刷屏）
-  bool aim{true};               // [aim] 云台角/偏差/指令（每 15 帧）
-  bool trace{true};             // [trace] 抖动诊断
-  bool sel{true};               // [sel] 选板事件
-  bool calib{true};             // [calib] 标定与真值比对
-  bool drop{false};             // [drop] 弹道补偿拆解
-  bool truth{true};             // 真值
-  bool tf{false};               // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
-  bool pred_log{true};          // 预测/检测日志
-  bool cv_filter{false};        // 实验：CV 对比
-  bool demo_write{false};       // 实验：正弦指令
+  bool init{true};        // [init] 启动配置
+  bool io{true};          // [IO] / [read] / [Write]
+  bool det{false};        // [det] 检测耗时、模型/模板加载
+  bool rune{true};        // [rune] 圆心 r/w、模板分数
+  bool gui{true};         // [gui] 按键切换提示（默认关，按键时不需要刷屏）
+  bool aim{true};         // [aim] 云台角/偏差/指令（每 15 帧）
+  bool trace{true};       // [trace] 抖动诊断
+  bool sel{true};         // [sel] 选板事件
+  bool calib{true};       // [calib] 标定与真值比对
+  bool drop{false};       // [drop] 弹道补偿拆解
+  bool truth{true};       // 真值
+  bool tf{false};         // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
+  bool pred_log{true};    // 预测/检测日志
+  bool cv_filter{false};  // 实验：CV 对比
+  bool demo_write{false}; // 实验：正弦指令
   bool ca_control_chain{false}; // 实验：CA 独立控制链
 } // namespace training::dbg
 
@@ -584,19 +628,48 @@ int main(int argc, char **argv)
 {
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
-  // 空气阻力默认关（与仿真器 config.toml 一致），可用环境变量或按 d 切换
-  if (const char *e = std::getenv("PITCH_OFFSET_DEG"); e != nullptr && e[0])
-    training::g_pitch_offset = std::atof(e) * M_PI / 180.0;
-  if (const char *e = std::getenv("CA_CONTROL_CHAIN"); e != nullptr && e[0])
-    training::dbg::ca_control_chain = std::atoi(e) != 0;
-  if (const char *e = std::getenv("BALLISTIC_DRAG"); e != nullptr && e[0] == '1')
-  {
-    training::g_ballistics_drag = true;
-    if (training::dbg::init)
-      std::printf("[init] 空气阻力已通过 BALLISTIC_DRAG=1 打开\n");
-  }
 
-  const auto config = training::load_config(argc > 1 ? argv[1] : "configs/simulation.yaml");
+  // XN11：可选命令行预设（不依赖环境变量；默认值在 runtime_config.hpp）
+  std::string config_path = "configs/simulation.yaml";
+  for (int i = 1; i < argc; ++i)
+  {
+    const std::string arg{argv[i]};
+    if (arg == "--singer")
+      training::g_runtime.ca_use_singer = true;
+    else if (arg == "--ca")
+      training::g_runtime.ca_use_singer = false;
+    else if (arg == "--ca-chain")
+      training::g_runtime.ca_control_chain = true;
+    else if (arg == "--legacy-chain")
+      training::g_runtime.ca_control_chain = false;
+    else if (arg == "--trace")
+      training::g_runtime.pipeline_trace = true;
+    else if (arg == "--no-trace")
+      training::g_runtime.pipeline_trace = false;
+    else if (arg == "--hud-all")
+      training::g_runtime.vehicle_id_hud_all = true;
+    else if (arg == "--no-hud-all")
+      training::g_runtime.vehicle_id_hud_all = false;
+    else if (arg.rfind("--roi=", 0) == 0)
+    {
+      const std::string v = arg.substr(6);
+      if (v == "off")
+        training::g_runtime.roi_mode = training::RoiMode::kOff;
+      else if (v == "manual")
+        training::g_runtime.roi_mode = training::RoiMode::kManual;
+      else
+        training::g_runtime.roi_mode = training::RoiMode::kAuto;
+    }
+    else if (arg.rfind("--", 0) != 0)
+      config_path = arg;
+  }
+  // XN11：行为开关统一来自 runtime_config.hpp，不再读环境变量。
+  training::dbg::ca_control_chain = training::g_runtime.ca_control_chain;
+  training::g_ballistics_drag = training::g_runtime.ballistic_drag;
+  training::g_pipeline_trace.configure(training::g_runtime.pipeline_trace,
+                                       training::g_runtime.pipeline_trace_dir);
+
+  const auto config = training::load_config(config_path);
   const auto calibration = training::load_calibration(config);
   training::io::IoContext devices{config};
   training::TrackingState tracking;
@@ -644,63 +717,18 @@ int main(int argc, char **argv)
       ofs.flush();
     }
     if (training::dbg::init)
-      std::printf("[init] 默认配置: ROI=off, refine=subpix, drag=%s\n",
+      std::printf("[init] 默认配置: ROI=auto(default), refine=subpix, drag=%s\n",
                   training::g_ballistics_drag ? "on" : "off");
     std::fflush(stdout);
   }
 
-  // X4.2：A/B 运行时覆盖（只用于调参，不改变默认）
-  {
-    auto env_d = [](const char *name, double &v)
-    {
-      if (const char *e = std::getenv(name); e && *e)
-        v = std::atof(e);
-    };
-    env_d("LEAD_YAW_RATE_SCALE", training::g_tune.lead_yaw_rate_scale);
-    env_d("LEAD_PITCH_RATE_SCALE", training::g_tune.lead_pitch_rate_scale);
-    env_d("LEAD_PITCH_ACC_SCALE", training::g_tune.lead_pitch_acc_scale);
-    env_d("PITCH_MAX_RATE", training::g_tune.pitch_max_rate);
-    env_d("GIMBAL_LPF", training::g_tune.gimbal_lpf);
-    if (const char *e = std::getenv("CA_ADAPTIVE_R"); e && *e)
-      training::g_tune.ca_adaptive_r = std::atoi(e) != 0;
-    env_d("CA_VEL_SCALE", training::g_tune.ca_vel_scale);
-    env_d("CA_ACC_SCALE", training::g_tune.ca_acc_scale);
-    env_d("CA_RESIDUAL_REF", training::g_tune.ca_residual_ref);
-    env_d("SINGER_TAU", training::g_tune.singer_tau);
-    env_d("SINGER_SIGMA_A", training::g_tune.singer_sigma_a);
-    env_d("SINGER_VEL_SCALE", training::g_tune.singer_vel_scale);
-    env_d("SINGER_ACC_SCALE", training::g_tune.singer_acc_scale);
-    if (const char *e = std::getenv("CA_MOTION_MODEL"); e && *e)
-      training::g_tune.ca_use_singer =
-          (std::string(e) == "singer" || std::atoi(e) != 0);
-    env_d("CA_CONTROL_SCALE", training::g_tune.ca_control_scale);
-    if (const char *e = std::getenv("CA_CONTROL"); e && *e)
-      training::g_tune.ca_control = std::atoi(e) != 0;
-    env_d("ROI_NORMAL_FACTOR", training::g_tune.roi_normal_factor);
-    env_d("ROI_CTRV_FACTOR", training::g_tune.roi_ctrv_factor);
-    env_d("ROI_CTRV_RING_FACTOR", training::g_tune.roi_ctrv_ring_factor);
-    env_d("CTRV_ENTER_OMEGA", training::g_tune.ctrv_enter_omega);
-    env_d("CTRV_EXIT_OMEGA", training::g_tune.ctrv_exit_omega);
-    if (const char *e = std::getenv("CA_ADAPTIVE_VEL_SCALE"); e && *e)
-      training::g_tune.ca_adaptive_vel_scale = std::atoi(e) != 0;
-  }
+  // XN11：数值调参统一在 tuning.hpp 的 training::g_tune；无环境变量覆盖。
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
   training::VehicleIdDeploy vehicle_id_deploy;
-  const bool vid_hud_all = []
+  bool vid_hud_all = training::g_runtime.vehicle_id_hud_all;
+  const double vid_min_frontality = training::g_runtime.vehicle_id_min_frontality;
   {
-    const char *e = std::getenv("VEHICLE_ID_HUD_ALL");
-    return e && *e ? std::atoi(e) != 0 : true;
-  }();
-  const double vid_min_frontality = []
-  {
-    const char *e = std::getenv("VEHICLE_ID_MIN_FRONTALITY");
-    return e && *e ? std::atof(e) : 0.50; // cos 60°
-  }();
-  {
-    const char *env_model = std::getenv("VEHICLE_ID_MODEL");
-    const std::string model_path = (env_model && *env_model)
-                                       ? std::string(env_model)
-                                       : std::string("models/vehicle_id.onnx");
+    const std::string model_path = training::g_runtime.vehicle_id_model;
     std::ifstream model_file(model_path);
     if (model_file.good())
     {
@@ -709,13 +737,13 @@ int main(int argc, char **argv)
       else
         std::printf("[vid] load failed: %s\n", model_path.c_str());
     }
-    else if (env_model && *env_model)
+    else
     {
       std::printf("[vid] model not found: %s\n", model_path.c_str());
     }
   }
 
-  RoiMode roi_mode = RoiMode::kAuto; // 默认开启 ROI
+  training::RoiMode roi_mode = training::g_runtime.roi_mode;
   const float manual_zoom = 2.0F;
   RefineMode refine_mode = RefineMode::kSubpix; // 默认开启亚像素精修
   RuneCenterFilter rune_filter;
@@ -737,7 +765,7 @@ int main(int argc, char **argv)
       const auto t0 = std::chrono::steady_clock::now();
 
       bool used_roi = false;
-      if (roi_mode == RoiMode::kAuto)
+      if (roi_mode == training::RoiMode::kAuto)
       {
         const float w_m = (mode == training::DetMode::kArmor) ? 0.225F : 0.0F;
         const auto plan = training::lesson04_roi_plan(
@@ -750,7 +778,7 @@ int main(int argc, char **argv)
           used_roi = true;
         }
       }
-      else if (roi_mode == RoiMode::kManual)
+      else if (roi_mode == training::RoiMode::kManual)
       {
         const cv::Point2f c{(tracking.target_px.x >= 0.F)
                                 ? tracking.target_px
@@ -967,13 +995,13 @@ int main(int argc, char **argv)
                                                     tracking)};
 
       // X1：车辆编号数据采集（默认关闭；设 ARMOR_ID_DATASET_DIR 开启）
-      if (const char *vid_dir = std::getenv("ARMOR_ID_DATASET_DIR");
-          vid_dir && *vid_dir && tracking.selected_idx >= 0 &&
+      if (training::g_runtime.armor_id_capture && tracking.selected_idx >= 0 &&
           tracking.selected_idx < static_cast<int>(detections.size()))
       {
         training::vehicle_id::save_sample(
             input->image, detections[static_cast<size_t>(tracking.selected_idx)],
-            input->timestamp, tracking.selected_idx, vid_dir);
+            input->timestamp, tracking.selected_idx,
+            training::g_runtime.armor_id_dataset_dir);
       }
 
       // X3.1：车辆编号 4 类推理 + 5 帧投票
@@ -1005,7 +1033,7 @@ int main(int argc, char **argv)
         tracking.vehicle_id_conf = vr.conf;
         tracking.vehicle_id_ms = static_cast<float>(vr.ms);
         static int vid_dbg_n = 0;
-        if (std::getenv("VEHICLE_ID_DEBUG") && ++vid_dbg_n % 30 == 0)
+        if (training::g_runtime.vehicle_id_debug && ++vid_dbg_n % 30 == 0)
         {
           std::printf("[vid] raw=%d conf=%.3f confirmed=%d id=%d unk=%d ms=%.2f\n",
                       vr.raw_id, vr.conf, vr.confirmed ? 1 : 0, vr.confirmed_id,
@@ -1271,8 +1299,8 @@ int main(int argc, char **argv)
       }
 
       {
-        const char *roi_txt = (roi_mode == RoiMode::kAuto)     ? "auto"
-                              : (roi_mode == RoiMode::kManual) ? "manual"
+        const char *roi_txt = (roi_mode == training::RoiMode::kAuto)     ? "auto"
+                              : (roi_mode == training::RoiMode::kManual) ? "manual"
                                                                : "off";
         // 状态分两行显示：一行放"检测/IO"状态，一行放"瞄准参数"。
         // 原来挤成一行约 110 字符，1280 宽也要溢出。
@@ -1308,6 +1336,8 @@ int main(int argc, char **argv)
                     tracking.vehicle_id_unknown ? cv::Scalar(0, 200, 255) : hud_col, 1);
       }
 
+      draw_switch_panel(canvas, tracking, refine_mode);
+
       if (mode == training::DetMode::kArmor)
         draw_error_panel(canvas, tracking);
 
@@ -1326,12 +1356,13 @@ int main(int argc, char **argv)
       }
       else if (key == 'z' || key == 'Z')
       {
-        roi_mode = (roi_mode == RoiMode::kOff)    ? RoiMode::kAuto
-                   : (roi_mode == RoiMode::kAuto) ? RoiMode::kManual
-                                                  : RoiMode::kOff;
+        roi_mode = (roi_mode == training::RoiMode::kOff)    ? training::RoiMode::kAuto
+                   : (roi_mode == training::RoiMode::kAuto) ? training::RoiMode::kManual
+                                                  : training::RoiMode::kOff;
+        training::g_runtime.roi_mode = roi_mode;
         log_gui("z", "ROI",
-                roi_mode == RoiMode::kAuto     ? "自动(PnP)"
-                : roi_mode == RoiMode::kManual ? "手动 2.0x"
+                roi_mode == training::RoiMode::kAuto     ? "自动(PnP)"
+                : roi_mode == training::RoiMode::kManual ? "手动 2.0x"
                                                : "关闭");
       }
       else if (key == '[' || key == ']')
@@ -1383,8 +1414,48 @@ int main(int argc, char **argv)
       else if (key == 'v' || key == 'V')
       {
         training::dbg::ca_control_chain = !training::dbg::ca_control_chain;
+        training::g_runtime.ca_control_chain = training::dbg::ca_control_chain;
         log_gui("v", "控制链",
                 training::dbg::ca_control_chain ? "CA" : "angle-KF");
+      }
+      else if (key == 'g' || key == 'G')
+      {
+        training::g_runtime.ca_use_singer = !training::g_runtime.ca_use_singer;
+        log_gui("g", "CA链模型",
+                training::g_runtime.ca_use_singer ? "Singer" : "CA");
+      }
+      else if (key == 'h' || key == 'H')
+      {
+        training::g_runtime.vehicle_id_hud_all = !training::g_runtime.vehicle_id_hud_all;
+        vid_hud_all = training::g_runtime.vehicle_id_hud_all;
+        log_gui("h", "全板VID", training::g_runtime.vehicle_id_hud_all ? "开" : "关");
+      }
+      else if (key == '?' || key == '/')
+      {
+        std::printf("[opts] ROI=%s chain=%s model=%s p=%s drag=%d vidHUD=%d trace=%d calib=%d poff=%+.1f yoff=%+.1f gyoff=%+.1f yawHi=%.1f lead=%dms\n",
+                    training::roi_mode_name(training::g_runtime.roi_mode),
+                    training::g_runtime.ca_control_chain ? "CA" : "legacy",
+                    training::g_runtime.ca_use_singer ? "singer" : "ca",
+                    training::g_runtime.ca_use_future_p ? "future" : "current",
+                    training::g_runtime.ballistic_drag ? 1 : 0,
+                    training::g_runtime.vehicle_id_hud_all ? 1 : 0,
+                    training::g_pipeline_trace.enabled() ? 1 : 0,
+                    training::g_calib ? 1 : 0,
+                    training::g_pitch_offset * 180.0 / M_PI,
+                    training::g_yaw_offset * 180.0 / M_PI,
+                    training::g_gimbal_yaw_offset * 180.0 / M_PI,
+                    training::g_yaw_rate_high,
+                    static_cast<int>(training::g_pred_lead_s * 1000.0 + 0.5));
+        std::fflush(stdout);
+        log_gui("?", "opts", "see terminal");
+      }
+      else if (key == 't' || key == 'T')
+      {
+        training::g_runtime.pipeline_trace = !training::g_runtime.pipeline_trace;
+        training::g_pipeline_trace.configure(training::g_runtime.pipeline_trace,
+                                             training::g_runtime.pipeline_trace_dir);
+        log_gui("t", "pipeline trace",
+                training::g_runtime.pipeline_trace ? "开" : "关");
       }
       else if (key == 'k' || key == 'K')
       {
@@ -1405,6 +1476,7 @@ int main(int argc, char **argv)
       else if (key == 'd' || key == 'D')
       {
         training::g_ballistics_drag = !training::g_ballistics_drag;
+        training::g_runtime.ballistic_drag = training::g_ballistics_drag;
         log_gui("d", "空气阻力",
                 training::g_ballistics_drag ? "开" : "关（抛体模型）");
       }

@@ -14,6 +14,7 @@
 // 能量机关多一步 R 标圆心（模板匹配）。
 
 #include "lessons.hpp"
+#include "runtime_config.hpp"
 
 #include "debug_flags.hpp"
 #include "tuning.hpp" // 改动 G：det_use_cuda
@@ -54,14 +55,14 @@ namespace training
     DetectorState g_det;
     using Clock = std::chrono::steady_clock;
 
-    constexpr int kInput{640};
-    constexpr float kConfThres{0.25F};
-    constexpr float kNmsThres{0.45F};
+    constexpr int kInput{training::tune::kDetInput};
+    constexpr float kConfThres{training::tune::kDetConfThres};
+    constexpr float kNmsThres{training::tune::kDetNmsThres};
 
     // ==== 能量机关圆心 R logo（模板匹配）====
-    constexpr float kMatchThres{0.70F}; // 响应 0.96~0.99
-    constexpr float kRatioLo{0.8F};     // 圆心半径下限 = 0.8 * 叶片框宽
-    constexpr float kRatioHi{3.4F};     // 圆心半径上限 = 3.4 * 叶片框宽
+    constexpr float kMatchThres{training::tune::kRuneMatchThres}; // 响应 0.96~0.99
+    constexpr float kRatioLo{training::tune::kRuneRatioLo};     // 圆心半径下限
+    constexpr float kRatioHi{training::tune::kRuneRatioHi};     // 圆心半径上限
 
     struct ClassInfo
     {
@@ -93,12 +94,10 @@ namespace training
         {7, false}, // RS 哨兵
     };
 
-    const char *model_path(DetMode mode)
+    const std::string &model_path(DetMode mode)
     {
-      const char *env = std::getenv(mode == DetMode::kArmor ? "ARMOR_MODEL" : "RUNE_MODEL");
-      if (env)
-        return env;
-      return mode == DetMode::kArmor ? kArmorModel : kRuneModel;
+      return mode == DetMode::kArmor ? training::g_runtime.armor_model
+                                     : training::g_runtime.rune_model;
     }
 
     cv::Mat letterbox(const cv::Mat &src, int size, float &scale, int &pad_x, int &pad_y)
@@ -199,10 +198,10 @@ namespace training
 
           try
           {
-            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode), opts);
+            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode).c_str(), opts);
             if (cuda_added)
             {
-              std::printf("[det] CUDA EP 生效（device_id=0, model=%s）\n", model_path(mode));
+              std::printf("[det] CUDA EP 生效（device_id=0, model=%s）\n", model_path(mode).c_str());
               std::fflush(stdout);
             }
           }
@@ -216,13 +215,13 @@ namespace training
             Ort::SessionOptions cpu_opts;
             cpu_opts.SetIntraOpNumThreads(4);
             cpu_opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode), cpu_opts);
+            sessions[k] = std::make_unique<Ort::Session>(*env, model_path(mode).c_str(), cpu_opts);
           }
         }
         catch (const std::exception &e)
         {
           std::printf("[det] 模型加载失败（%s）：%s\n[det] 请检查 %s（应在仓库根目录运行）\n",
-                      mode == DetMode::kArmor ? "armor" : "rune", e.what(), model_path(mode));
+                      mode == DetMode::kArmor ? "armor" : "rune", e.what(), model_path(mode).c_str());
           std::fflush(stdout);
           failed[k] = true;
         }
@@ -249,11 +248,7 @@ namespace training
       {
         tried = true;
         std::vector<cv::String> files;
-        const char *env = std::getenv("RUNE_TEMPLATE");
-        if (env)
-          files.emplace_back(env);
-        else
-          cv::glob("assets/rune_logo*.png", files, false);
+        files.emplace_back(training::g_runtime.rune_template);
 
         for (const auto &f : files)
         {

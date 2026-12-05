@@ -1,4 +1,5 @@
 #include "lessons.hpp"
+#include "runtime_config.hpp"
 
 #include "aim_state.hpp"
 #include "ballistics.hpp"
@@ -234,8 +235,11 @@ namespace training
     const bool pc_valid_old = training::g_target_clean_valid;
     const bool v_valid_old = training::g_target_gimbal_valid;
 
-    training::g_target_gimbal = training::g_ca_armor_pred_gimbal;
-    training::g_target_clean_gimbal = training::g_ca_armor_pred_gimbal;
+    const Eigen::Vector3d p_ca = training::g_runtime.ca_use_future_p
+                                     ? training::g_ca_armor_pred_gimbal
+                                     : training::g_ca_armor_current_gimbal;
+    training::g_target_gimbal = p_ca;
+    training::g_target_clean_gimbal = p_ca;
     training::g_target_clean_valid = true;
     training::g_target_gimbal_vel = training::g_ca_armor_vel_gimbal;
     training::g_target_gimbal_valid = true;

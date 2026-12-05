@@ -43,8 +43,8 @@ namespace training
     constexpr float kMinBoxPx{40.0F};
     constexpr double kSwitchDeadZone{0.17};
     constexpr double kSelPosWeight{0.45};
-    constexpr double kLockGateBox{2.5};          // CTRV/旋转
-    constexpr double kLockGateBoxNormal{3.0};    // 非CTRV，略强于2.5，避免把邻板纳入
+    constexpr double kLockGateBox{2.5};       // CTRV/旋转
+    constexpr double kLockGateBoxNormal{3.0}; // 非CTRV，略强于2.5，避免把邻板纳入
     constexpr int kSwitchConfirmFramesNormal{8}; // 非CTRV换板更保守
     constexpr double kCandSameBox{0.5};
     constexpr int kSwitchConfirmFrames{3};
@@ -58,6 +58,23 @@ namespace training
     constexpr double kSigDepMin{0.01};
     constexpr double kSigDepMax{0.60};
     constexpr float kLatencyS{0.040F};
+    // 检测/能量机关常量（原 lesson03 匿名 namespace）
+    constexpr int kDetInput{640};
+    constexpr float kDetConfThres{0.25F};
+    constexpr float kDetNmsThres{0.45F};
+    constexpr float kRuneMatchThres{0.70F};
+    constexpr float kRuneRatioLo{0.8F};
+    constexpr float kRuneRatioHi{3.4F};
+    constexpr int kRuneLostMax{3};
+    constexpr int kRuneEscape{5};
+    constexpr double kPredBaselineMm{0.0};
+    // 伺服常量（原 aim_servo 匿名 namespace）
+    constexpr double kPitchSign{+1.0};
+    constexpr double kElevLimit{25.0 * M_PI / 180.0};
+    constexpr double kYawDeadband{1.0 * M_PI / 180.0};
+    constexpr double kLevelPitchDeg{25.0};
+    constexpr double kLevelCmd{kLevelPitchDeg * M_PI / 180.0};
+    constexpr double kPitchLimit{0.785};
   } // namespace tune
 
   // ---------- 运行时可改参数（原 ballistics.hpp）----------
@@ -105,34 +122,29 @@ namespace training
     // X4.4 数据：rate=1.0 单独无收益且 target0 掉点；默认改回 0。
     double lead_pitch_rate_scale{0.0};
     double lead_pitch_acc_scale{0.30};
-    // XM2.3：CA 量测 R 自适应（默认开；CA_ADAPTIVE_R=0 可 A/B）
-    bool ca_adaptive_r{true};
+    // XM2.3：CA 量测 R 自适应（运行开关见 runtime_config.hpp）
     // XM2.5：CA 预测速度/加速度缩放；离线 target1 拟合 0.75 最好。
     double ca_vel_scale{1.0};
     double ca_acc_scale{1.0};
-    // XM2.6：用预测残差自适应调整 vel_scale。
-    bool ca_adaptive_vel_scale{true};
+    // XM2.6：用预测残差自适应调整 vel_scale（运行开关见 runtime_config.hpp）。
     // XM3.2：Singer
     double singer_tau{0.8};
     double singer_sigma_a{1.5};
     double singer_vel_scale{1.0};
     double singer_acc_scale{1.0};
-    // CA 链可切换模型：ca / singer
-    bool ca_use_singer{false};
     // XM2.8：CA 预测点接入控制链（默认关，测试用）
-    bool ca_control{false};
     double ca_control_scale{1.0};
     // XM2.7：EKF-CTRV 接管判据（迟滞）
     // XM2.9：ROI 策略
-    double roi_normal_factor{3.0}; // 比旧2.5稍大
-    double roi_ctrv_factor{4.5};   // CTRV 时扩框
+    double roi_normal_factor{3.0};  // 比旧2.5稍大
+    double roi_ctrv_factor{4.5};    // CTRV 时扩框
     double roi_ctrv_ring_factor{1.5};
-    int roi_lost_frames{2};        // 连续丢失>=2帧回全图
-    int roi_reacquire_frames{3};   // 重新锁定后先全图3帧
+    int roi_lost_frames{2};         // 连续丢失>=2帧回全图
+    int roi_reacquire_frames{3};    // 重新锁定后先全图3帧
     double ctrv_enter_omega{0.60}; // rad/s
     double ctrv_exit_omega{0.30};
     int ctrv_confirm_frames{5};
-    double ca_residual_ref{0.10};         // m, 250ms 预测残差参考
+    double ca_residual_ref{0.10}; // m, 250ms 预测残差参考
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）

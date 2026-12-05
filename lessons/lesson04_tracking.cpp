@@ -1,4 +1,5 @@
 #include "lessons.hpp"
+#include "runtime_config.hpp"
 #include "debug_flags.hpp"
 #include "ballistics.hpp"
 #include "kalman_cv.hpp"
@@ -824,7 +825,7 @@ namespace training
       {
         state.ca.predict(dt);
         Eigen::Matrix3d R_ca = Eigen::Matrix3d::Identity() * 0.01;
-        if (training::g_tune.ca_adaptive_r)
+        if (training::g_runtime.ca_adaptive_r)
         {
           // 几何 R + P1 车心不确定度；再按重投影/innovation 放大。
           const double reproj = std::clamp(state.reproj_err_px / 1.5, 0.0, 3.0);
@@ -860,7 +861,7 @@ namespace training
                   ? 0.9 * state.ca_pred_residual_ema + 0.1 * state.ca_pred_residual
                   : state.ca_pred_residual;
           state.ca_prev_pred_valid = false;
-          if (training::g_tune.ca_adaptive_vel_scale &&
+          if (training::g_runtime.ca_adaptive_vel_scale &&
               state.ca_pred_residual_ema > 0.0)
           {
             const double ref = std::max(training::g_tune.ca_residual_ref, 1e-3);
@@ -875,7 +876,7 @@ namespace training
           state.ca_prev_pred_valid = false; // 错过比较窗口，丢弃
         }
       }
-      if (!training::g_tune.ca_adaptive_vel_scale)
+      if (!training::g_runtime.ca_adaptive_vel_scale)
         state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
 
       state.ca_pred = state.ca.predict_future(
@@ -910,7 +911,7 @@ namespace training
       {
         state.singer.predict(dt);
         Eigen::Matrix3d R_s = Eigen::Matrix3d::Identity() * 0.01;
-        if (training::g_tune.ca_adaptive_r)
+        if (training::g_runtime.ca_adaptive_r)
         {
           const double reproj = std::clamp(state.reproj_err_px / 1.5, 0.0, 3.0);
           const double r_inflate = 1.0 + reproj * reproj;
@@ -1215,7 +1216,7 @@ namespace training
     training::g_ca_control_valid = false;
     {
       const bool use_singer =
-          training::g_tune.ca_use_singer && state.singer_valid;
+          training::g_runtime.ca_use_singer && state.singer_valid;
       const bool source_valid = use_singer ? state.singer_valid : state.ca_valid;
       if (source_valid)
       {
@@ -1225,9 +1226,10 @@ namespace training
         const Eigen::Vector3d delta_w = pred - cur;
         const Eigen::Vector3d delta_g =
             l4_frames::r_gimbal_to_world(imu_q).transpose() * delta_w;
-        Eigen::Vector3d p_ca_g = training::g_target_clean_valid
-                                     ? training::g_target_clean_gimbal
-                                     : training::g_target_gimbal;
+        const Eigen::Vector3d base_g = training::g_target_clean_valid
+                                           ? training::g_target_clean_gimbal
+                                           : training::g_target_gimbal;
+        Eigen::Vector3d p_ca_g = base_g;
         p_ca_g += delta_g;
 
         const Eigen::Matrix3d R_c2g =
@@ -1239,6 +1241,7 @@ namespace training
             R_c2g.transpose() * (p_ca_g - calibration.camera_to_gimbal_translation);
         if (p_ca_cam.z() > 0.1 && p_ca_g.allFinite())
         {
+          training::g_ca_armor_current_gimbal = base_g;
           training::g_ca_armor_pred_gimbal = p_ca_g;
           training::g_ca_armor_pred_cam = p_ca_cam;
           training::g_ca_armor_vel_gimbal =

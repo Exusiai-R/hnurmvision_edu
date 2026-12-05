@@ -1,8 +1,9 @@
 #pragma once
 // 结构化逐级 trace：每个模块一行 JSONL，按 frame 可 join。
 //
-// 启用：export PIPELINE_TRACE_DIR=/path/to/trace
-// 关闭：不设该环境变量（默认关闭，零日志开销）。
+// 启用：training::g_runtime.pipeline_trace=true（默认关闭）
+// 目录：training::g_runtime.pipeline_trace_dir
+// 按键：t 切换。
 //
 // 输出：<dir>/<stage>.jsonl
 // 每行：{"frame":..,"t":..,"stage":"..",<fields>}
@@ -28,10 +29,24 @@ namespace training
   class PipelineTrace
   {
   public:
-    PipelineTrace() { init_from_env(); }
+    PipelineTrace() = default;
 
     bool enabled() const { return enabled_; }
     const std::string &dir() const { return dir_; }
+
+    // 由 main 在启动时按 g_runtime 配置，不再读环境变量。
+    void configure(bool enabled, const std::string &dir)
+    {
+      enabled_ = false;
+      dir_ = dir;
+      if (!enabled || dir_.empty())
+        return;
+      std::error_code ec;
+      std::filesystem::create_directories(dir_, ec);
+      if (ec)
+        return;
+      enabled_ = true;
+    }
 
     static long long frame_id(const TimePoint &t)
     {
@@ -91,19 +106,6 @@ namespace training
     }
 
   private:
-    void init_from_env()
-    {
-      const char *env = std::getenv("PIPELINE_TRACE_DIR");
-      if (!env || !*env)
-        return;
-      dir_ = env;
-      std::error_code ec;
-      std::filesystem::create_directories(dir_, ec);
-      if (ec)
-        return;
-      enabled_ = true;
-    }
-
     bool enabled_{false};
     std::string dir_;
     std::mutex mu_;

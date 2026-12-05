@@ -6,4 +6,4 @@ source /opt/ros/humble/setup.bash
 source "$SIM_ROOT/install_interfaces/setup.bash"
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-89}
 cd "$REPO_ROOT"
-exec ./build/training configs/simulation.yaml
+exec ./build/training configs/simulation.yaml "$@"

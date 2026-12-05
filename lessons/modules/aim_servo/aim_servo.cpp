@@ -12,22 +12,22 @@ namespace training::aim_servo
     // 日志佐证（2026-11-17 02:29）：cmd=(-89.77,+1.26) → IO yaw=-89.90 pitch= 13.77→10.65
     //   （同向变化）；cmd=(-53.18,+8.63) → IO yaw=-69.77 pitch= 8.07（向 -53 收敛、pitch≈8.6）。
     // 所以这里**不取反**。
-    constexpr double kPitchSign = +1.0;
+    constexpr double kPitchSign = training::tune::kPitchSign;
 
     // 光轴误差的可信范围：目标被检测到时通常不会偏轴超过这个角度。
-    constexpr double kElevLimit = 25.0 * M_PI / 180.0;
+    constexpr double kElevLimit = training::tune::kElevLimit;
 
     // yaw 死区：静止靶时目标不会动，误差小于这个角度就不动，
     // 否则 PnP 噪声会让云台一直左右微摆（实测静止靶帧间 cx 跳动 p90 = 18 px ⇒ 0.80°）。
-    constexpr double kYawDeadband = 1.0 * M_PI / 180.0;
+    constexpr double kYawDeadband = training::tune::kYawDeadband;
 
     // 云台的"水平位"：反馈 pitch = +25° 对应枪口水平（枪口相对云台体固定仰角 25°）。
     // 反馈与指令同号 ⇒ 要保持水平就下发 c = +25°。
-    constexpr double kLevelPitchDeg = 25.0;
-    constexpr double kLevelCmd = +kLevelPitchDeg * M_PI / 180.0;
+    constexpr double kLevelPitchDeg = training::tune::kLevelPitchDeg;
+    constexpr double kLevelCmd = training::tune::kLevelCmd;
 
     // 与仿真器 gimbal_pitch_limit 一致（±45°）。
-    constexpr double kPitchLimit = 0.785;
+    constexpr double kPitchLimit = training::tune::kPitchLimit;
 
     // 改动 I1：参考轨迹生成器（跨帧状态，代替原 LPF 的 prev_yaw/prev_pitch）。
     // 与原 lesson05 里的函数级 static 等价（进程级单例，首次调用前为全零）。
