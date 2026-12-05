@@ -102,6 +102,10 @@ namespace training
 
   inline AimPersistent g_aim;
 
+  // XM2.8：CA 控制测试诊断
+  inline Eigen::Vector3d g_ca_control_delta{Eigen::Vector3d::Zero()};
+  inline bool g_ca_control_valid{false};
+
   // 标准 2 状态卡尔曼（角度 + 角速度），随机游走角速度模型。
   // q: 角加速度噪声（rad²/s³）；r: 角度量测噪声方差（rad²）。
   // q 现在是**加加速度（jerk）的功率谱**（rad²/s⁵），与原 2 状态模型的

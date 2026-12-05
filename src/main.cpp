@@ -630,6 +630,13 @@ int main(int argc, char **argv)
     env_d("CA_VEL_SCALE", training::g_tune.ca_vel_scale);
     env_d("CA_ACC_SCALE", training::g_tune.ca_acc_scale);
     env_d("CA_RESIDUAL_REF", training::g_tune.ca_residual_ref);
+    env_d("CA_CONTROL_SCALE", training::g_tune.ca_control_scale);
+    if (const char *e = std::getenv("CA_CONTROL"); e && *e)
+      training::g_tune.ca_control = std::atoi(e) != 0;
+    env_d("ROI_NORMAL_FACTOR", training::g_tune.roi_normal_factor);
+    env_d("ROI_CTRV_FACTOR", training::g_tune.roi_ctrv_factor);
+    env_d("CTRV_ENTER_OMEGA", training::g_tune.ctrv_enter_omega);
+    env_d("CTRV_EXIT_OMEGA", training::g_tune.ctrv_exit_omega);
     if (const char *e = std::getenv("CA_ADAPTIVE_VEL_SCALE"); e && *e)
       training::g_tune.ca_adaptive_vel_scale = std::atoi(e) != 0;
   }
@@ -654,7 +661,7 @@ int main(int argc, char **argv)
     }
   }
 
-  RoiMode roi_mode = RoiMode::kOff; // 默认关闭 ROI 裁剪
+  RoiMode roi_mode = RoiMode::kAuto; // 默认开启 ROI auto 裁剪
   const float manual_zoom = 2.0F;
   RefineMode refine_mode = RefineMode::kSubpix; // 默认开启亚像素精修
   RuneCenterFilter rune_filter;

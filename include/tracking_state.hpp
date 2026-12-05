@@ -107,6 +107,10 @@ namespace training
     EkfCtrv ekf;
     // 旋转目标模型：中心 + 半径 + 相位 + 角速度，换板不影响中心估计
     bool spin_active{false}; // 改动 G1：ekf_spin 已移除，恒为 false（字段保留供日志兼容）
+    // XM2.7：CTRV 接管（不是 EKF-spin）
+    bool ctrv_active{false};
+    double ctrv_omega{0.0};
+    int ctrv_votes{0};
 
     // ---- 对比用：匀速卡尔曼（CV）的结果 ----
     // 只在 dbg::cv_filter 打开时更新；关闭时这些字段保持默认值，不参与任何逻辑。

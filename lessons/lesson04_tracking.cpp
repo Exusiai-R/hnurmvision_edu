@@ -158,6 +158,8 @@ namespace training
           state.ca_pred_residual_ema = 0.0;
           state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
           state.p1_prev_center_valid = false;
+          state.ctrv_active = false;
+          state.ctrv_votes = 0;
           state.same_target_frames = 0;
         }
         else
@@ -260,6 +262,8 @@ namespace training
         state.ca_pred_residual_ema = 0.0;
         state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
         state.p1_prev_center_valid = false;
+        state.ctrv_active = false;
+        state.ctrv_votes = 0;
         state.selected_idx = global_idx;
         state.lock_class_id = detections[static_cast<size_t>(global_idx)].class_id;
         state.lock_miss = 0;
@@ -308,6 +312,8 @@ namespace training
           std::fflush(stdout);
           state.lock_class_id = gid;
           state.p1_prev_center_valid = false;
+          state.ctrv_active = false;
+          state.ctrv_votes = 0;
           state.lock_miss = 0;
           state.cand_frames = 0;
           state.cand_class_id = -1;
@@ -550,6 +556,26 @@ namespace training
     // 直接写进日志会让人误以为又发散了。
     state.spin_rate = 0.0;
 
+    // XM2.7：CTRV 接管判据；只有 |ω| 连续超过门限才 active。
+    {
+      const double w = state.ekf.turn_rate();
+      state.ctrv_omega = w;
+      if (std::abs(w) > training::g_tune.ctrv_enter_omega)
+      {
+        if (state.ctrv_votes < training::g_tune.ctrv_confirm_frames)
+          ++state.ctrv_votes;
+      }
+      else if (std::abs(w) < training::g_tune.ctrv_exit_omega)
+      {
+        if (state.ctrv_votes > -training::g_tune.ctrv_confirm_frames)
+          --state.ctrv_votes;
+      }
+      if (state.ctrv_votes >= training::g_tune.ctrv_confirm_frames)
+        state.ctrv_active = true;
+      else if (state.ctrv_votes <= -training::g_tune.ctrv_confirm_frames)
+        state.ctrv_active = false;
+    }
+
     // ================= 整车运动状态判定 =================
     //   静止：|v| < kStaticSpeed          → KalmanCV
     //   平移：其余                        → KalmanCV（匀速直线是 CV 的精确模型）
@@ -697,6 +723,14 @@ namespace training
       }
     }
 
+    // XM2.7：CTRV active 时接管输出；P1 仍更新但不再覆盖位置/速度
+    if (state.ctrv_active)
+    {
+      state.position = state.ekf.position();
+      state.velocity = state.ekf.velocity();
+      state.spin_rate = state.ekf.turn_rate();
+    }
+
     // XM2.4：PnP 双解/P1 center 量化（只记录，不改变选择）
     {
       state.pnp_solutions = static_cast<int>(pnp_dbg.sols.size());
@@ -727,7 +761,8 @@ namespace training
 
     // M2：世界系 CA 用 P1 车心（不是单板 p_world，避免换板跳变）
     state.ca_valid = false;
-    if (dt > 1e-5 && state.motion == TrackingState::Motion::kMoving && p1_applied)
+    if (dt > 1e-5 && !state.ctrv_active &&
+        state.motion == TrackingState::Motion::kMoving && p1_applied)
     {
       const Eigen::Vector3d ca_meas = state.vehicle.center();
       const double ca_innov = state.ca.initialized()
@@ -854,6 +889,9 @@ namespace training
         << ",\"pnp_dist0\":" << state.pnp_dist0
         << ",\"pnp_dist1\":" << state.pnp_dist1
         << ",\"p1_center_delta\":" << state.p1_center_delta
+        << ",\"ctrv_active\":" << (state.ctrv_active ? 1 : 0)
+        << ",\"ctrv_omega\":" << state.ctrv_omega
+        << ",\"ctrv_votes\":" << state.ctrv_votes
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)
@@ -867,7 +905,7 @@ namespace training
     }
 
     // 把判定结果广播给 lesson05（选限速档位/冻结策略）
-    training::g_motion = static_cast<int>(state.motion);
+    training::g_motion = state.ctrv_active ? 2 : static_cast<int>(state.motion);
 
     // ---- 对比开关：同时跑匀速卡尔曼，供离线对比（不影响主链路）----
     // use_cv 为 true 时 CV 已经跑过，再跑一次会让它一帧预测两次。
@@ -1082,6 +1120,43 @@ namespace training
       }
     }
 
+    // XM2.8：CA 预测点接入控制链（默认关；仅测试）
+    if (training::g_tune.ca_control && state.ca_valid)
+    {
+      const Eigen::Vector3d delta_w = state.ca_pred - state.ca_position;
+      const Eigen::Vector3d delta_g =
+          l4_frames::r_gimbal_to_world(imu_q).transpose() * delta_w;
+      Eigen::Vector3d p_ca_g = training::g_target_clean_valid
+                                   ? training::g_target_clean_gimbal
+                                   : training::g_target_gimbal;
+      p_ca_g += delta_g * training::g_tune.ca_control_scale;
+
+      const Eigen::Matrix3d R_c2g =
+          calibration.camera_to_gimbal.rows() == 3 &&
+                  calibration.camera_to_gimbal.cols() == 3
+              ? calibration.camera_to_gimbal
+              : Eigen::Matrix3d::Identity();
+      const Eigen::Vector3d p_ca_cam =
+          R_c2g.transpose() * (p_ca_g - calibration.camera_to_gimbal_translation);
+      if (p_ca_cam.z() > 0.1 && p_ca_g.allFinite())
+      {
+        training::g_target_cam = p_ca_cam;
+        training::g_target_cam_valid = true;
+        training::g_bearing_az = -std::atan2(p_ca_cam.x(), p_ca_cam.z());
+        training::g_bearing_el = -std::atan2(p_ca_cam.y(), p_ca_cam.z());
+        training::g_bearing_valid = true;
+        training::g_target_gimbal = p_ca_g;
+        training::g_target_clean_gimbal = p_ca_g;
+        training::g_target_clean_valid = true;
+        training::g_ca_control_delta = delta_g;
+        training::g_ca_control_valid = true;
+      }
+    }
+    else
+    {
+      training::g_ca_control_valid = false;
+    }
+
     // ---- 弹道解算（北工大《弹道解算及云台角度求解算法》）----
     // 目标世界状态转到云台系 → Newton 解 (yaw, pitch, τ) → 输出击打点
     {
@@ -1161,6 +1236,13 @@ namespace training
     RoiPlan plan;
     if (img_width <= 0 || img_height <= 0)
       return plan;
+
+    // XM2.9：丢失/切换/刚重捕获时回全图；稳定 tracking 才用 ROI。
+    if (state.phase != TrackingState::Phase::kTracking ||
+        state.lost_frames >= training::g_tune.roi_lost_frames ||
+        state.same_target_frames < training::g_tune.roi_reacquire_frames)
+      return plan;
+
     const int short_side = std::min(img_width, img_height);
     // 1. 预期像素尺寸：优先用 PnP 距离，退化为上一帧框宽
     float pred_px{0.0F};
@@ -1185,12 +1267,29 @@ namespace training
     const float drift = cv::norm(state.px_velocity) * kLatencyS;
 
     // 3. 目标太大（太近）/目标太快不裁
-    //    经验阈值：目标超过短边的 45%，容易切掉一部分
-    if (pred_px > 0.45F * static_cast<float>(short_side) || drift > 0.5F * pred_px)
+    const bool ctrv = state.ctrv_active;
+    const float max_ratio = ctrv ? 0.85F : 0.55F;
+    if (pred_px > max_ratio * static_cast<float>(short_side) || drift > 0.5F * pred_px)
       return plan;
-    // 4. 裁剪边长 = 2.5 倍目标尺寸 + 车子速度造成的外扩
-    const float side{std::clamp(2.5F * pred_px + 2.0F * drift, 128.0F, static_cast<float>(short_side))};
-    if (side >= 0.95F * static_cast<float>(short_side))
+
+    // 4. 裁剪边长：
+    //   normal: 3.0×（旧2.5稍大）
+    //   CTRV  : 4.5×，且至少覆盖旋转环直径的1.5倍
+    float side = (ctrv ? training::g_tune.roi_ctrv_factor
+                       : training::g_tune.roi_normal_factor) *
+                     pred_px +
+                 2.0F * drift;
+    if (ctrv && state.vehicle.radius() > 0.05 && state.distance_m > 0.1 &&
+        calibration.valid())
+    {
+      const double fx = calibration.matrix.at<double>(0, 0);
+      const double ring_px = 2.0 * state.vehicle.radius() / state.distance_m * fx;
+      side = std::max(side, static_cast<float>(
+                               training::g_tune.roi_ctrv_ring_factor * ring_px +
+                               2.0 * drift));
+    }
+    side = std::clamp(side, 128.0F, static_cast<float>(short_side));
+    if (side >= (ctrv ? 0.95F : 0.85F) * static_cast<float>(short_side))
       return plan;
     // 5. 中心：优先预测中心，否则画面中心
     cv::Point2f c{pred_c};
