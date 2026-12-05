@@ -154,6 +154,9 @@ namespace training
           state.ca.reset();
           state.ca_valid = false;
           state.ca_updates = 0;
+          state.singer_updates = 0;
+          state.singer_valid = false;
+          state.singer.reset();
           state.ca_prev_pred_valid = false;
           state.ca_pred_residual_ema = 0.0;
           state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
@@ -258,6 +261,9 @@ namespace training
         state.ca.reset();
         state.ca_valid = false;
         state.ca_updates = 0;
+        state.singer_updates = 0;
+        state.singer_valid = false;
+        state.singer.reset();
         state.ca_prev_pred_valid = false;
         state.ca_pred_residual_ema = 0.0;
         state.ca_vel_scale_used = training::g_tune.ca_vel_scale;
@@ -848,6 +854,49 @@ namespace training
       }
     }
 
+    // XM3.2：Singer 与 CA 并列，使用相同 P1 车心/门控/自适应 R
+    state.singer_valid = false;
+    if (dt > 1e-5 && !state.ctrv_active &&
+        state.motion == TrackingState::Motion::kMoving && p1_applied)
+    {
+      const Eigen::Vector3d m = state.vehicle.center();
+      const double innov = state.singer.initialized()
+                               ? (m - state.singer.position()).norm()
+                               : 1e9;
+      if (!state.singer.initialized() || innov > 0.10)
+      {
+        state.singer.configure(training::g_tune.singer_tau,
+                               training::g_tune.singer_sigma_a, 0.01);
+        state.singer.init(m);
+        state.singer_updates = 0;
+        state.singer_rnorm = 0.0;
+      }
+      else
+      {
+        state.singer.predict(dt);
+        Eigen::Matrix3d R_s = Eigen::Matrix3d::Identity() * 0.01;
+        if (training::g_tune.ca_adaptive_r)
+        {
+          const double reproj = std::clamp(state.reproj_err_px / 1.5, 0.0, 3.0);
+          const double r_inflate = 1.0 + reproj * reproj;
+          const double i_inflate = 1.0 + std::pow(std::clamp(innov / 0.05, 0.0, 3.0), 2);
+          R_s = R_meas * (2.0 * r_inflate * i_inflate) +
+                Eigen::Matrix3d::Identity() * (0.03 * 0.03) * i_inflate;
+        }
+        state.singer.update(m, R_s);
+        state.singer_rnorm = R_s.norm();
+        ++state.singer_updates;
+      }
+      state.singer_valid = state.singer_updates >= 5;
+      state.singer_innovation = innov;
+      state.singer_position = state.singer.position();
+      state.singer_velocity = state.singer.velocity();
+      state.singer_acceleration = state.singer.acceleration();
+      state.singer_pred = state.singer.predict_future(
+          0.25, training::g_tune.singer_vel_scale,
+          training::g_tune.singer_acc_scale);
+    }
+
     if (training::g_pipeline_trace.enabled())
     {
       std::ostringstream f;
@@ -892,6 +941,13 @@ namespace training
         << ",\"ctrv_active\":" << (state.ctrv_active ? 1 : 0)
         << ",\"ctrv_omega\":" << state.ctrv_omega
         << ",\"ctrv_votes\":" << state.ctrv_votes
+        << ",\"singer_valid\":" << (state.singer_valid ? 1 : 0)
+        << ",\"singer_position\":" << training::PipelineTrace::v3(state.singer_position)
+        << ",\"singer_velocity\":" << training::PipelineTrace::v3(state.singer_velocity)
+        << ",\"singer_acceleration\":" << training::PipelineTrace::v3(state.singer_acceleration)
+        << ",\"singer_pred_world\":" << training::PipelineTrace::v3(state.singer_pred)
+        << ",\"singer_innovation\":" << state.singer_innovation
+        << ",\"singer_updates\":" << state.singer_updates
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)
@@ -1122,31 +1178,39 @@ namespace training
 
     // XM3：CA 预测装甲点，仅暴露给独立控制链；不覆盖原 l5 的全局量。
     training::g_ca_control_valid = false;
-    if (state.ca_valid)
     {
-      const Eigen::Vector3d delta_w = state.ca_pred - state.ca_position;
-      const Eigen::Vector3d delta_g =
-          l4_frames::r_gimbal_to_world(imu_q).transpose() * delta_w;
-      Eigen::Vector3d p_ca_g = training::g_target_clean_valid
-                                   ? training::g_target_clean_gimbal
-                                   : training::g_target_gimbal;
-      p_ca_g += delta_g;
-
-      const Eigen::Matrix3d R_c2g =
-          calibration.camera_to_gimbal.rows() == 3 &&
-                  calibration.camera_to_gimbal.cols() == 3
-              ? calibration.camera_to_gimbal
-              : Eigen::Matrix3d::Identity();
-      const Eigen::Vector3d p_ca_cam =
-          R_c2g.transpose() * (p_ca_g - calibration.camera_to_gimbal_translation);
-      if (p_ca_cam.z() > 0.1 && p_ca_g.allFinite())
+      const bool use_singer =
+          training::g_tune.ca_use_singer && state.singer_valid;
+      const bool source_valid = use_singer ? state.singer_valid : state.ca_valid;
+      if (source_valid)
       {
-        training::g_ca_armor_pred_gimbal = p_ca_g;
-        training::g_ca_armor_pred_cam = p_ca_cam;
-        training::g_ca_armor_vel_gimbal =
-            l4_frames::r_gimbal_to_world(imu_q).transpose() * state.ca_velocity;
-        training::g_ca_control_delta = delta_g;
-        training::g_ca_control_valid = true;
+        const Eigen::Vector3d pred = use_singer ? state.singer_pred : state.ca_pred;
+        const Eigen::Vector3d cur = use_singer ? state.singer_position : state.ca_position;
+        const Eigen::Vector3d vel = use_singer ? state.singer_velocity : state.ca_velocity;
+        const Eigen::Vector3d delta_w = pred - cur;
+        const Eigen::Vector3d delta_g =
+            l4_frames::r_gimbal_to_world(imu_q).transpose() * delta_w;
+        Eigen::Vector3d p_ca_g = training::g_target_clean_valid
+                                     ? training::g_target_clean_gimbal
+                                     : training::g_target_gimbal;
+        p_ca_g += delta_g;
+
+        const Eigen::Matrix3d R_c2g =
+            calibration.camera_to_gimbal.rows() == 3 &&
+                    calibration.camera_to_gimbal.cols() == 3
+                ? calibration.camera_to_gimbal
+                : Eigen::Matrix3d::Identity();
+        const Eigen::Vector3d p_ca_cam =
+            R_c2g.transpose() * (p_ca_g - calibration.camera_to_gimbal_translation);
+        if (p_ca_cam.z() > 0.1 && p_ca_g.allFinite())
+        {
+          training::g_ca_armor_pred_gimbal = p_ca_g;
+          training::g_ca_armor_pred_cam = p_ca_cam;
+          training::g_ca_armor_vel_gimbal =
+              l4_frames::r_gimbal_to_world(imu_q).transpose() * vel;
+          training::g_ca_control_delta = delta_g;
+          training::g_ca_control_valid = true;
+        }
       }
     }
 

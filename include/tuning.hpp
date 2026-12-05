@@ -110,20 +110,27 @@ namespace training
     double ca_acc_scale{1.0};
     // XM2.6：用预测残差自适应调整 vel_scale。
     bool ca_adaptive_vel_scale{true};
+    // XM3.2：Singer
+    double singer_tau{0.8};
+    double singer_sigma_a{1.5};
+    double singer_vel_scale{1.0};
+    double singer_acc_scale{1.0};
+    // CA 链可切换模型：ca / singer
+    bool ca_use_singer{true};
     // XM2.8：CA 预测点接入控制链（默认关，测试用）
     bool ca_control{false};
     double ca_control_scale{1.0};
     // XM2.7：EKF-CTRV 接管判据（迟滞）
     // XM2.9：ROI 策略
-    double roi_normal_factor{3.0};  // 比旧2.5稍大
-    double roi_ctrv_factor{4.5};    // CTRV 时扩框
+    double roi_normal_factor{3.0}; // 比旧2.5稍大
+    double roi_ctrv_factor{4.5};   // CTRV 时扩框
     double roi_ctrv_ring_factor{1.5};
-    int roi_lost_frames{2};         // 连续丢失>=2帧回全图
-    int roi_reacquire_frames{3};    // 重新锁定后先全图3帧
+    int roi_lost_frames{2};        // 连续丢失>=2帧回全图
+    int roi_reacquire_frames{3};   // 重新锁定后先全图3帧
     double ctrv_enter_omega{0.60}; // rad/s
     double ctrv_exit_omega{0.30};
     int ctrv_confirm_frames{5};
-    double ca_residual_ref{0.10}; // m, 250ms 预测残差参考
+    double ca_residual_ref{0.10};         // m, 250ms 预测残差参考
     double lead_max{10.0 * M_PI / 180.0}; // 提前量钳位（rad）
                                           // 实测：t_ff≈0.52 s，目标峰值 18°/s ⇒ 需 9.3°；
                                           // 6° 时约 28% 的帧被钳（峰值欠提前 1.4~3.3°）

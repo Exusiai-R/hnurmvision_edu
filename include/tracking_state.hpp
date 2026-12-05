@@ -10,6 +10,7 @@
 #include "ekf_ctrv.hpp"
 #include "vehicle_tracker.hpp"
 #include "kalman_ca.hpp"
+#include "kalman_singer.hpp"
 
 namespace training
 {
@@ -77,6 +78,16 @@ namespace training
     VehicleTracker vehicle;   // P1: 9-state whole-vehicle tracker
     // M2：世界系 CA（目标1平移先用）
     KalmanCA ca;
+    // XM3.2：Singer 中心运动模型（与 CA 并列，先 trace/AB）
+    KalmanSinger singer;
+    bool singer_valid{false};
+    Eigen::Vector3d singer_position{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d singer_velocity{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d singer_acceleration{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d singer_pred{Eigen::Vector3d::Zero()};
+    double singer_innovation{0.0};
+    int singer_updates{0};
+    double singer_rnorm{0.0};
     bool ca_valid{false};
     Eigen::Vector3d ca_position{Eigen::Vector3d::Zero()};
     Eigen::Vector3d ca_velocity{Eigen::Vector3d::Zero()};
