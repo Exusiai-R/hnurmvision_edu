@@ -102,9 +102,11 @@ namespace training
 
   inline AimPersistent g_aim;
 
-  // XM2.8：CA 控制测试诊断
-  inline Eigen::Vector3d g_ca_control_delta{Eigen::Vector3d::Zero()};
+  // XM3：CA 预测装甲点（独立控制链用）
+  inline Eigen::Vector3d g_ca_armor_pred_gimbal{Eigen::Vector3d::Zero()};
+  inline Eigen::Vector3d g_ca_armor_pred_cam{Eigen::Vector3d::Zero()};
   inline bool g_ca_control_valid{false};
+  inline Eigen::Vector3d g_ca_control_delta{Eigen::Vector3d::Zero()};
 
   // 标准 2 状态卡尔曼（角度 + 角速度），随机游走角速度模型。
   // q: 角加速度噪声（rad²/s³）；r: 角度量测噪声方差（rad²）。

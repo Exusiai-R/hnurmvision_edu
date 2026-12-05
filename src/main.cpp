@@ -532,21 +532,22 @@ private:
 // 改动 G4：所有日志门控集中在这里定义（声明见 include/debug_flags.hpp）
 namespace training::dbg
 {
-  bool init{true};        // [init] 启动配置
-  bool io{true};          // [IO] / [read] / [Write]
-  bool det{false};        // [det] 检测耗时、模型/模板加载
-  bool rune{true};        // [rune] 圆心 r/w、模板分数
-  bool gui{true};         // [gui] 按键切换提示（默认关，按键时不需要刷屏）
-  bool aim{true};         // [aim] 云台角/偏差/指令（每 15 帧）
-  bool trace{true};       // [trace] 抖动诊断
-  bool sel{true};         // [sel] 选板事件
-  bool calib{true};       // [calib] 标定与真值比对
-  bool drop{false};       // [drop] 弹道补偿拆解
-  bool truth{true};       // 真值
-  bool tf{false};         // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
-  bool pred_log{true};    // 预测/检测日志
-  bool cv_filter{false};  // 实验：CV 对比
-  bool demo_write{false}; // 实验：正弦指令
+  bool init{true};              // [init] 启动配置
+  bool io{true};                // [IO] / [read] / [Write]
+  bool det{false};              // [det] 检测耗时、模型/模板加载
+  bool rune{true};              // [rune] 圆心 r/w、模板分数
+  bool gui{true};               // [gui] 按键切换提示（默认关，按键时不需要刷屏）
+  bool aim{true};               // [aim] 云台角/偏差/指令（每 15 帧）
+  bool trace{true};             // [trace] 抖动诊断
+  bool sel{true};               // [sel] 选板事件
+  bool calib{true};             // [calib] 标定与真值比对
+  bool drop{false};             // [drop] 弹道补偿拆解
+  bool truth{true};             // 真值
+  bool tf{false};               // [tf] 世界系离散度（每 60 帧，噪声大，默认关）
+  bool pred_log{true};          // 预测/检测日志
+  bool cv_filter{false};        // 实验：CV 对比
+  bool demo_write{false};       // 实验：正弦指令
+  bool ca_control_chain{false}; // 实验：CA 独立控制链
 } // namespace training::dbg
 
 int main(int argc, char **argv)
@@ -554,6 +555,8 @@ int main(int argc, char **argv)
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
   // 空气阻力默认关（与仿真器 config.toml 一致），可用环境变量或按 d 切换
+  if (const char *e = std::getenv("CA_CONTROL_CHAIN"); e != nullptr && e[0])
+    training::dbg::ca_control_chain = std::atoi(e) != 0;
   if (const char *e = std::getenv("BALLISTIC_DRAG"); e != nullptr && e[0] == '1')
   {
     training::g_ballistics_drag = true;
@@ -616,7 +619,8 @@ int main(int argc, char **argv)
 
   // X4.2：A/B 运行时覆盖（只用于调参，不改变默认）
   {
-    auto env_d = [](const char *name, double &v) {
+    auto env_d = [](const char *name, double &v)
+    {
       if (const char *e = std::getenv(name); e && *e)
         v = std::atof(e);
     };
@@ -635,6 +639,7 @@ int main(int argc, char **argv)
       training::g_tune.ca_control = std::atoi(e) != 0;
     env_d("ROI_NORMAL_FACTOR", training::g_tune.roi_normal_factor);
     env_d("ROI_CTRV_FACTOR", training::g_tune.roi_ctrv_factor);
+    env_d("ROI_CTRV_RING_FACTOR", training::g_tune.roi_ctrv_ring_factor);
     env_d("CTRV_ENTER_OMEGA", training::g_tune.ctrv_enter_omega);
     env_d("CTRV_EXIT_OMEGA", training::g_tune.ctrv_exit_omega);
     if (const char *e = std::getenv("CA_ADAPTIVE_VEL_SCALE"); e && *e)
@@ -645,8 +650,8 @@ int main(int argc, char **argv)
   {
     const char *env_model = std::getenv("VEHICLE_ID_MODEL");
     const std::string model_path = (env_model && *env_model)
-                                        ? std::string(env_model)
-                                        : std::string("models/vehicle_id.onnx");
+                                       ? std::string(env_model)
+                                       : std::string("models/vehicle_id.onnx");
     std::ifstream model_file(model_path);
     if (model_file.good())
     {
@@ -661,7 +666,7 @@ int main(int argc, char **argv)
     }
   }
 
-  RoiMode roi_mode = RoiMode::kAuto; // 默认开启 ROI auto 裁剪
+  RoiMode roi_mode = RoiMode::kAuto; // ROI 裁剪默认 auto
   const float manual_zoom = 2.0F;
   RefineMode refine_mode = RefineMode::kSubpix; // 默认开启亚像素精修
   RuneCenterFilter rune_filter;
@@ -1284,6 +1289,12 @@ int main(int argc, char **argv)
         std::snprintf(buf, sizeof(buf), "yaw高 %.1f（低 %.1f）",
                       steps[idx], training::g_yaw_rate_low);
         log_gui("j", "偏航限速", buf);
+      }
+      else if (key == 'v' || key == 'V')
+      {
+        training::dbg::ca_control_chain = !training::dbg::ca_control_chain;
+        log_gui("v", "控制链",
+                training::dbg::ca_control_chain ? "CA" : "angle-KF");
       }
       else if (key == 'k' || key == 'K')
       {

@@ -1120,8 +1120,9 @@ namespace training
       }
     }
 
-    // XM2.8：CA 预测点接入控制链（默认关；仅测试）
-    if (training::g_tune.ca_control && state.ca_valid)
+    // XM3：CA 预测装甲点，仅暴露给独立控制链；不覆盖原 l5 的全局量。
+    training::g_ca_control_valid = false;
+    if (state.ca_valid)
     {
       const Eigen::Vector3d delta_w = state.ca_pred - state.ca_position;
       const Eigen::Vector3d delta_g =
@@ -1129,7 +1130,7 @@ namespace training
       Eigen::Vector3d p_ca_g = training::g_target_clean_valid
                                    ? training::g_target_clean_gimbal
                                    : training::g_target_gimbal;
-      p_ca_g += delta_g * training::g_tune.ca_control_scale;
+      p_ca_g += delta_g;
 
       const Eigen::Matrix3d R_c2g =
           calibration.camera_to_gimbal.rows() == 3 &&
@@ -1140,21 +1141,11 @@ namespace training
           R_c2g.transpose() * (p_ca_g - calibration.camera_to_gimbal_translation);
       if (p_ca_cam.z() > 0.1 && p_ca_g.allFinite())
       {
-        training::g_target_cam = p_ca_cam;
-        training::g_target_cam_valid = true;
-        training::g_bearing_az = -std::atan2(p_ca_cam.x(), p_ca_cam.z());
-        training::g_bearing_el = -std::atan2(p_ca_cam.y(), p_ca_cam.z());
-        training::g_bearing_valid = true;
-        training::g_target_gimbal = p_ca_g;
-        training::g_target_clean_gimbal = p_ca_g;
-        training::g_target_clean_valid = true;
+        training::g_ca_armor_pred_gimbal = p_ca_g;
+        training::g_ca_armor_pred_cam = p_ca_cam;
         training::g_ca_control_delta = delta_g;
         training::g_ca_control_valid = true;
       }
-    }
-    else
-    {
-      training::g_ca_control_valid = false;
     }
 
     // ---- 弹道解算（北工大《弹道解算及云台角度求解算法》）----
