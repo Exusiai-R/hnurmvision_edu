@@ -1143,6 +1143,8 @@ namespace training
       {
         training::g_ca_armor_pred_gimbal = p_ca_g;
         training::g_ca_armor_pred_cam = p_ca_cam;
+        training::g_ca_armor_vel_gimbal =
+            l4_frames::r_gimbal_to_world(imu_q).transpose() * state.ca_velocity;
         training::g_ca_control_delta = delta_g;
         training::g_ca_control_valid = true;
       }

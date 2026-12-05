@@ -105,6 +105,7 @@ namespace training
   // XM3：CA 预测装甲点（独立控制链用）
   inline Eigen::Vector3d g_ca_armor_pred_gimbal{Eigen::Vector3d::Zero()};
   inline Eigen::Vector3d g_ca_armor_pred_cam{Eigen::Vector3d::Zero()};
+  inline Eigen::Vector3d g_ca_armor_vel_gimbal{Eigen::Vector3d::Zero()};
   inline bool g_ca_control_valid{false};
   inline Eigen::Vector3d g_ca_control_delta{Eigen::Vector3d::Zero()};
 

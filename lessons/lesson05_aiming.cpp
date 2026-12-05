@@ -224,45 +224,29 @@ namespace training
     if (!training::g_ca_control_valid)
       return lesson05_aiming_legacy(target, timestamp, bullet_speed);
 
-    const ProjectileParams pp =
-        aim_ballistic::make_projectile(bullet_speed, timestamp);
-    const Eigen::Vector3d p = training::g_ca_armor_pred_gimbal;
-    Eigen::Vector3d v = training::g_target_gimbal_valid
-                            ? training::g_target_gimbal_vel
-                            : target.velocity;
-    if (p.norm() < 0.5 || std::hypot(p.x(), p.y()) < 0.30)
-      return aim_servo::hold_last();
+    // 保留 CV/legacy 链的控制结构：
+    //   - CA 只替换目标位置/速度/弹道输入；
+    //   - bearing、角度 KF、伺服、fire gate 仍走 legacy。
+    // 不再把 CA 未来点当当前 bearing，避免双重提前。
+    const Eigen::Vector3d p_old = training::g_target_gimbal;
+    const Eigen::Vector3d pc_old = training::g_target_clean_gimbal;
+    const Eigen::Vector3d v_old = training::g_target_gimbal_vel;
+    const bool pc_valid_old = training::g_target_clean_valid;
+    const bool v_valid_old = training::g_target_gimbal_valid;
 
-    const aim_ballistic::StaticSolution shot =
-        aim_ballistic::solve_static(p, pp);
-    if (!shot.ok)
-      return aim_servo::hold_last();
-    const double drop = aim_ballistic::drop_angle(p, shot.sol);
-    if (!aim_ballistic::drop_reasonable(drop))
-      return aim_servo::hold_last();
+    training::g_target_gimbal = training::g_ca_armor_pred_gimbal;
+    training::g_target_clean_gimbal = training::g_ca_armor_pred_gimbal;
+    training::g_target_clean_valid = true;
+    training::g_target_gimbal_vel = training::g_ca_armor_vel_gimbal;
+    training::g_target_gimbal_valid = true;
 
-    const double t0_s = aim_ballistic::shot_time0(timestamp, pp);
-    const FireSolution fs = aim_ballistic::solve_hit(p, v, t0_s, pp);
+    Command cmd = lesson05_aiming_legacy(target, timestamp, bullet_speed);
 
-    const double az = std::atan2(p.y(), p.x());
-    const double el = std::atan2(p.z(), std::hypot(p.x(), p.y()));
-
-    Command cmd;
-    cmd.control = true;
-    cmd.yaw = std::remainder(training::g_gimbal_yaw + az +
-                                 training::g_gimbal_yaw_offset,
-                             2.0 * M_PI);
-    cmd.pitch = training::g_gimbal_pitch - el - drop + training::g_pitch_offset;
-    cmd.pitch = std::clamp(cmd.pitch, -0.785, 0.785);
-    cmd.shoot = false;
-    cmd = aim_servo::shape(cmd, el, timestamp);
-
-    const auto now_fire = std::chrono::steady_clock::now();
-    aim_fire::apply_hold(cmd, now_fire);
-    const aim_fire::Decision fire =
-        aim_fire::evaluate(cmd, fs, el, drop);
-    cmd.shoot = fire.shoot;
-    aim_fire::update_hold(cmd, now_fire);
+    training::g_target_gimbal = p_old;
+    training::g_target_clean_gimbal = pc_old;
+    training::g_target_gimbal_vel = v_old;
+    training::g_target_clean_valid = pc_valid_old;
+    training::g_target_gimbal_valid = v_valid_old;
     return cmd;
   }
   } // namespace
