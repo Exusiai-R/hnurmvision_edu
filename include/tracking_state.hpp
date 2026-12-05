@@ -83,6 +83,19 @@ namespace training
     Eigen::Vector3d ca_acceleration{Eigen::Vector3d::Zero()};
     Eigen::Vector3d ca_pred{Eigen::Vector3d::Zero()};
     double ca_innovation{0.0};
+    int ca_updates{0};
+    double ca_rnorm{0.0};
+
+    // XM2.4：PnP 双解 / P1 center 量化
+    int pnp_solutions{0};
+    int pnp_chosen{-1};
+    int pnp_prev_chosen{-1};
+    bool pnp_alt_flip{false};
+    double pnp_err0{0.0}, pnp_err1{0.0};
+    double pnp_dist0{0.0}, pnp_dist1{0.0};
+    double p1_center_delta{0.0};
+    Eigen::Vector3d p1_prev_center{Eigen::Vector3d::Zero()};
+    bool p1_prev_center_valid{false};
     // 旋转目标（小陀螺/前哨站）用 CTRV-EKF：状态含角速度 ω，能描述绕车体中心的圆周运动
     EkfCtrv ekf;
     // 旋转目标模型：中心 + 半径 + 相位 + 角速度，换板不影响中心估计

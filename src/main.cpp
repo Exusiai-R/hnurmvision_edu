@@ -614,6 +614,20 @@ int main(int argc, char **argv)
     std::fflush(stdout);
   }
 
+  // X4.2：A/B 运行时覆盖（只用于调参，不改变默认）
+  {
+    auto env_d = [](const char *name, double &v) {
+      if (const char *e = std::getenv(name); e && *e)
+        v = std::atof(e);
+    };
+    env_d("LEAD_YAW_RATE_SCALE", training::g_tune.lead_yaw_rate_scale);
+    env_d("LEAD_PITCH_RATE_SCALE", training::g_tune.lead_pitch_rate_scale);
+    env_d("LEAD_PITCH_ACC_SCALE", training::g_tune.lead_pitch_acc_scale);
+    env_d("PITCH_MAX_RATE", training::g_tune.pitch_max_rate);
+    env_d("GIMBAL_LPF", training::g_tune.gimbal_lpf);
+    if (const char *e = std::getenv("CA_ADAPTIVE_R"); e && *e)
+      training::g_tune.ca_adaptive_r = std::atoi(e) != 0;
+  }
   training::DetMode mode{training::DetMode::kArmor}; // 默认自瞄；按 m 切换
   training::VehicleIdDeploy vehicle_id_deploy;
   {

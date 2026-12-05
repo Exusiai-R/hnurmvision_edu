@@ -39,8 +39,14 @@ namespace training::l4_observe
                    const CameraCalibration &cal,
                    cv::Vec3d &rvec,
                    cv::Vec3d &tvec,
-                   double &err_px)
+                   double &err_px,
+                   PnpDebug *debug)
   {
+    if (debug)
+    {
+      debug->sols.clear();
+      debug->chosen = -1;
+    }
     const auto obj = object_points(d.large_armor);
     std::vector<cv::Point2f> img(d.corners.begin(), d.corners.end());
     const cv::Mat K = cal.matrix;
@@ -61,10 +67,21 @@ namespace training::l4_observe
     bool found{false};
     for (size_t i = 0; i < rvecs.size(); ++i)
     {
-      if (tvecs[i][2] <= 0.0)
-        continue;
-      const double e = reproj_error(obj, img, rvecs[i], tvecs[i], K, D);
-      if (e > kMaxReprojPx)
+      const bool positive = tvecs[i][2] > 0.0;
+      const double e = positive
+                           ? reproj_error(obj, img, rvecs[i], tvecs[i], K, D)
+                           : 1e9;
+      const bool valid = positive && e <= kMaxReprojPx;
+      if (debug)
+      {
+        PnpSolution sol;
+        sol.rvec = rvecs[i];
+        sol.tvec = tvecs[i];
+        sol.err_px = e;
+        sol.valid = valid;
+        debug->sols.push_back(sol);
+      }
+      if (!valid)
         continue;
       if (e < best)
       {
@@ -72,6 +89,8 @@ namespace training::l4_observe
         rvec = rvecs[i];
         tvec = tvecs[i];
         found = true;
+        if (debug)
+          debug->chosen = static_cast<int>(debug->sols.size() - 1);
       }
     }
     if (!found)
@@ -105,8 +124,10 @@ namespace training::l4_observe
          cal.camera_to_gimbal.cols() == 3)
             ? cal.camera_to_gimbal
             : Eigen::Matrix3d::Identity();
-    const Eigen::Matrix3d M =
-        imu_q.toRotationMatrix() * R_c2g;
+    // 与 p_world 使用同一个 R_g2w（含 g2w_mode 的转置/偏置），
+    // 否则 mode=1 时协方差轴会和位置轴不一致。
+    const Eigen::Matrix3d R_g2w = l4_frames::r_gimbal_to_world(imu_q);
+    const Eigen::Matrix3d M = R_g2w * R_c2g;
     return M * R_cam * M.transpose() * inflate * inflate;
   }
 } // namespace training::l4_observe

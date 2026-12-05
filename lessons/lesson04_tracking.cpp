@@ -153,6 +153,8 @@ namespace training
           state.vehicle.reset(); // 真丢失才清整车跟踪器
           state.ca.reset();
           state.ca_valid = false;
+          state.ca_updates = 0;
+          state.p1_prev_center_valid = false;
           state.same_target_frames = 0;
         }
         else
@@ -250,6 +252,8 @@ namespace training
         // 还没上锁：直接用全局最优，并立刻上锁
         state.ca.reset();
         state.ca_valid = false;
+        state.ca_updates = 0;
+        state.p1_prev_center_valid = false;
         state.selected_idx = global_idx;
         state.lock_class_id = detections[static_cast<size_t>(global_idx)].class_id;
         state.lock_miss = 0;
@@ -297,6 +301,7 @@ namespace training
                         state.lock_class_id, gid, state.cand_frames, state.lock_miss);
           std::fflush(stdout);
           state.lock_class_id = gid;
+          state.p1_prev_center_valid = false;
           state.lock_miss = 0;
           state.cand_frames = 0;
           state.cand_class_id = -1;
@@ -336,7 +341,8 @@ namespace training
     // 2. PnP解算
     cv::Vec3d rvec, tvec;
     double err_px{0.0};
-    if (!l4_observe::solve_armor(d, calibration, rvec, tvec, err_px))
+    l4_observe::PnpDebug pnp_dbg;
+    if (!l4_observe::solve_armor(d, calibration, rvec, tvec, err_px, &pnp_dbg))
       return degrade(); // PnP 失败返回本帧无有效观测
 
     // 3. 坐标变换
@@ -685,6 +691,34 @@ namespace training
       }
     }
 
+    // XM2.4：PnP 双解/P1 center 量化（只记录，不改变选择）
+    {
+      state.pnp_solutions = static_cast<int>(pnp_dbg.sols.size());
+      state.pnp_chosen = pnp_dbg.chosen;
+      state.pnp_alt_flip = state.pnp_prev_chosen >= 0 &&
+                           state.pnp_chosen >= 0 &&
+                           state.pnp_chosen != state.pnp_prev_chosen;
+      state.pnp_prev_chosen = state.pnp_chosen;
+      if (pnp_dbg.sols.size() > 0)
+      {
+        state.pnp_err0 = pnp_dbg.sols[0].err_px;
+        state.pnp_dist0 = pnp_dbg.sols[0].tvec[2];
+      }
+      if (pnp_dbg.sols.size() > 1)
+      {
+        state.pnp_err1 = pnp_dbg.sols[1].err_px;
+        state.pnp_dist1 = pnp_dbg.sols[1].tvec[2];
+      }
+      if (p1_applied)
+      {
+        const Eigen::Vector3d c = state.vehicle.center();
+        if (state.p1_prev_center_valid)
+          state.p1_center_delta = (c - state.p1_prev_center).norm();
+        state.p1_prev_center = c;
+        state.p1_prev_center_valid = true;
+      }
+    }
+
     // M2：世界系 CA 用 P1 车心（不是单板 p_world，避免换板跳变）
     state.ca_valid = false;
     if (dt > 1e-5 && state.motion == TrackingState::Motion::kMoving && p1_applied)
@@ -698,13 +732,28 @@ namespace training
         // P1 车心跳变（换板/freeze/切换目标）时直接重置，避免加速度被拉飞。
         state.ca.configure(0.5, 0.01);
         state.ca.init(ca_meas);
+        state.ca_updates = 0;
+        state.ca_rnorm = 0.0;
       }
       else
       {
         state.ca.predict(dt);
-        state.ca.update(ca_meas, Eigen::Matrix3d::Identity() * 0.01);
+        Eigen::Matrix3d R_ca = Eigen::Matrix3d::Identity() * 0.01;
+        if (training::g_tune.ca_adaptive_r)
+        {
+          // 几何 R + P1 车心不确定度；再按重投影/innovation 放大。
+          const double reproj = std::clamp(state.reproj_err_px / 1.5, 0.0, 3.0);
+          const double r_inflate = 1.0 + reproj * reproj;
+          const double i_inflate = 1.0 + std::pow(std::clamp(ca_innov / 0.05, 0.0, 3.0), 2);
+          R_ca = R_meas * (2.0 * r_inflate * i_inflate) +
+                 Eigen::Matrix3d::Identity() * (0.03 * 0.03) * i_inflate;
+        }
+        state.ca.update(ca_meas, R_ca);
+        state.ca_rnorm = R_ca.norm();
+        ++state.ca_updates;
       }
-      state.ca_valid = true;
+      // 刚 reset 的几帧不可信，不发布给 M3。
+      state.ca_valid = state.ca_updates >= 5;
       state.ca_innovation = ca_innov;
       state.ca_position = state.ca.position();
       state.ca_velocity = state.ca.velocity();
@@ -739,6 +788,16 @@ namespace training
         << ",\"ca_acceleration\":" << training::PipelineTrace::v3(state.ca_acceleration)
         << ",\"ca_pred_world\":" << training::PipelineTrace::v3(state.ca_pred)
         << ",\"ca_innovation\":" << state.ca_innovation
+        << ",\"ca_updates\":" << state.ca_updates
+        << ",\"ca_rnorm\":" << state.ca_rnorm
+        << ",\"pnp_solutions\":" << state.pnp_solutions
+        << ",\"pnp_chosen\":" << state.pnp_chosen
+        << ",\"pnp_alt_flip\":" << (state.pnp_alt_flip ? 1 : 0)
+        << ",\"pnp_err0\":" << state.pnp_err0
+        << ",\"pnp_err1\":" << state.pnp_err1
+        << ",\"pnp_dist0\":" << state.pnp_dist0
+        << ",\"pnp_dist1\":" << state.pnp_dist1
+        << ",\"p1_center_delta\":" << state.p1_center_delta
         << ",\"cv_valid\":" << (state.cv_valid ? 1 : 0)
         << ",\"cv_position\":" << training::PipelineTrace::v3(state.cv_position)
         << ",\"cv_velocity\":" << training::PipelineTrace::v3(state.cv_velocity)

@@ -4,6 +4,8 @@
 
 #include "types.hpp"
 
+#include <vector>
+
 #include <Eigen/Dense>
 #include <opencv2/core.hpp>
 
@@ -26,11 +28,26 @@ namespace training::l4_observe
 
   std::vector<cv::Point3f> object_points(bool large);
 
+  struct PnpSolution
+  {
+    cv::Vec3d rvec{0, 0, 0};
+    cv::Vec3d tvec{0, 0, 0};
+    double err_px{0.0};
+    bool valid{false};
+  };
+
+  struct PnpDebug
+  {
+    std::vector<PnpSolution> sols;
+    int chosen{-1};
+  };
+
   bool solve_armor(const Detection &d,
                    const CameraCalibration &cal,
                    cv::Vec3d &rvec,
                    cv::Vec3d &tvec,
-                   double &err_px);
+                   double &err_px,
+                   PnpDebug *debug = nullptr);
 
   Eigen::Matrix3d measurement_covariance(const Detection &d,
                                          const Eigen::Vector3d &p_cam,
